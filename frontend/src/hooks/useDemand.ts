@@ -9,6 +9,7 @@ import type {
 } from "@/api/researchTypes";
 import type { DemandFormValues } from "@/schemas/demand";
 import { demandKeys, historyKeys, ideaKeys, mutationKeys, systemKeys } from "./queryKeys";
+import type { GeneratePackageVariables } from "./useIdeas";
 
 export const DEMAND_PAGE_SIZE = 50;
 
@@ -70,11 +71,15 @@ export function useResearchDemand() {
  */
 export function useGenerateFromDemand(snapshotId: number) {
   const queryClient = useQueryClient();
-  return useMutation<DemandGenerateResponse, unknown, number>({
+  return useMutation<DemandGenerateResponse, unknown, GeneratePackageVariables>({
     mutationKey: mutationKeys.recordAction("demand-snapshot", snapshotId, "generate"),
     retry: false,
-    mutationFn: (id) =>
-      apiRequest<DemandGenerateResponse>(`/api/demand/research/${id}/generate`, { method: "POST" }),
+    // `target_channel`: "" for the connected channel, else the other channel's name.
+    mutationFn: ({ id, target_channel }) =>
+      apiRequest<DemandGenerateResponse>(`/api/demand/research/${id}/generate`, {
+        method: "POST",
+        body: { target_channel },
+      }),
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: historyKeys.all });
       void queryClient.invalidateQueries({ queryKey: systemKeys.settings });

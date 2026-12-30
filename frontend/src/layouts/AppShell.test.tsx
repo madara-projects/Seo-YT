@@ -116,3 +116,42 @@ describe("AppShell sidebar", () => {
     search.remove();
   });
 });
+
+describe("AppShell channel card", () => {
+  function channelStatus(extra: Record<string, unknown>) {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string) => {
+        const body =
+          String(url) === "/youtube/channel/status"
+            ? {
+                configured: true,
+                connected: true,
+                channel: { id: "UC-owner", title: "Kind of Lost" },
+                latest_sync: { synced_at: "2026-11-07T04:30:00Z", data: {} },
+                ...extra,
+              }
+            : { status: "ok" };
+        return { ok: true, status: 200, text: async () => JSON.stringify(body) };
+      }),
+    );
+  }
+
+  it("says a reconnect is needed rather than how long ago a refused channel synced", async () => {
+    channelStatus({ reconnect_required: true, auth_failed_at: "2026-11-08T05:00:00+00:00" });
+    renderShell();
+
+    const card = (await within(sidebar()).findByText("Reconnect needed")).closest("a") as HTMLElement;
+    expect(card).toHaveAttribute("href", "/channel");
+    expect(within(card).getByText("Kind of Lost")).toBeInTheDocument();
+    expect(within(sidebar()).queryByText(/^Synced /)).not.toBeInTheDocument();
+  });
+
+  it("keeps the sync age for a channel whose sign-in works", async () => {
+    channelStatus({ reconnect_required: false, auth_failed_at: null });
+    renderShell();
+
+    expect(await within(sidebar()).findByText(/^Synced /)).toBeInTheDocument();
+    expect(within(sidebar()).queryByText("Reconnect needed")).not.toBeInTheDocument();
+  });
+});

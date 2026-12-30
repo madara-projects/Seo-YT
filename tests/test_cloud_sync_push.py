@@ -11,6 +11,7 @@ import pymysql
 from win_engine.core.config import Settings
 from win_engine.feedback.cloud_sync import CloudSyncService
 from win_engine.feedback.history_store import HistoryStore
+from win_engine.feedback.migrations import ClosingConnection
 
 
 class _PushCursor:
@@ -93,7 +94,7 @@ class CloudPushTests(unittest.TestCase):
         return run_id
 
     def _query(self, sql, params=()):
-        with sqlite3.connect(self.path) as connection:
+        with sqlite3.connect(self.path, factory=ClosingConnection) as connection:
             return connection.execute(sql, params).fetchall()
 
     def _sync_uuid(self, run_id):

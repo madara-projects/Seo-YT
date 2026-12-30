@@ -357,7 +357,7 @@ export function StudioTestPanel({ runId, className }: { runId: number | null; cl
       icon={FlaskConical}
       headingLevel={3}
       title="YouTube Studio test (Test & Compare)"
-      description="Prepare up to three title and thumbnail variants for YouTube's own A/B test on this long video."
+      description="Prepare up to three title and thumbnail variants for YouTube's own A/B test, which runs on long videos only."
       aside={<EvidenceChip tone="neutral">Record only</EvidenceChip>}
       data-testid="studio-test-panel"
     >

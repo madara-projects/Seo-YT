@@ -5,6 +5,7 @@ import { ChevronRight, Menu, Moon, PanelLeftClose, PanelLeftOpen, Plus, Search, 
 import { cn } from "@/lib/utils";
 import { useTheme } from "@/lib/theme";
 import { relativeTime, initialOf } from "@/lib/format";
+import { needsReconnect } from "@/lib/channelFormat";
 import { Button } from "@/components/ui/button";
 import { DialogOverlay } from "@/components/ui/dialog";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -17,6 +18,10 @@ import { CommandPalette } from "./CommandPalette";
 import { NAV_GROUPS, locateNav } from "./navigation";
 
 const SIDEBAR_KEY = "win-engine-sidebar";
+// The sidebar is dark in both themes, so its warning colour is the dark
+// theme's warn tone: the light theme's darker amber is too faint on it.
+const SIDEBAR_WARN_TEXT = "text-[oklch(0.82_0.14_78)]";
+const SIDEBAR_WARN_BG = "bg-[oklch(0.82_0.14_78)]";
 
 function readCollapsed(): boolean {
   try {
@@ -90,17 +95,22 @@ function SidebarChannel({ onNavigate, compact = false }: { onNavigate?: () => vo
   }
 
   const connected = Boolean(data?.connected);
+  // Saved but refused by Google: "Synced 1 mo ago" read as a healthy channel
+  // for a month while every sync failed.
+  const reconnect = !isError && needsReconnect(data);
   const title = data?.channel?.title || "YouTube channel";
   const syncedAt = data?.latest_sync?.synced_at;
   const subtitle = isError
     ? "Status unavailable"
-    : connected
-      ? syncedAt
-        ? `Synced ${relativeTime(syncedAt)}`
-        : "Not synced yet"
-      : data?.configured === false
-        ? "Needs OAuth setup"
-        : "Unlock real channel stats";
+    : reconnect
+      ? "Reconnect needed"
+      : connected
+        ? syncedAt
+          ? `Synced ${relativeTime(syncedAt)}`
+          : "Not synced yet"
+        : data?.configured === false
+          ? "Needs OAuth setup"
+          : "Unlock real channel stats";
   const name = unknown ? "Channel status unavailable" : connected ? title : "Connect your channel";
 
   const avatar = unknown ? (
@@ -108,10 +118,19 @@ function SidebarChannel({ onNavigate, compact = false }: { onNavigate?: () => vo
       <Youtube className="size-4" />
     </span>
   ) : connected ? (
-    <span className="grid size-8 shrink-0 place-items-center rounded-full bg-brand-gradient p-0.5" aria-hidden="true">
+    <span
+      className={cn(
+        "relative grid size-8 shrink-0 place-items-center rounded-full p-0.5",
+        reconnect ? SIDEBAR_WARN_BG : "bg-brand-gradient",
+      )}
+      aria-hidden="true"
+    >
       <span className="grid size-full place-items-center rounded-full bg-sidebar font-display text-[0.8125rem] font-semibold text-sidebar-foreground">
         {initialOf(title)}
       </span>
+      {reconnect ? (
+        <span className={cn("absolute -bottom-0.5 -right-0.5 size-2.5 rounded-full ring-2 ring-sidebar", SIDEBAR_WARN_BG)} />
+      ) : null}
     </span>
   ) : (
     <span className="grid size-8 shrink-0 place-items-center rounded-full bg-[#ff0033]/15 text-[#ff4d6a]" aria-hidden="true">
@@ -144,7 +163,9 @@ function SidebarChannel({ onNavigate, compact = false }: { onNavigate?: () => vo
       {avatar}
       <span className="min-w-0 flex-1">
         <span className="block truncate text-[0.8125rem] font-medium text-sidebar-foreground">{name}</span>
-        <span className="block truncate text-[0.6875rem] text-sidebar-muted">{subtitle}</span>
+        <span className={cn("block truncate text-[0.6875rem]", reconnect ? `font-medium ${SIDEBAR_WARN_TEXT}` : "text-sidebar-muted")}>
+          {subtitle}
+        </span>
       </span>
       <ChevronRight
         className="size-4 shrink-0 text-sidebar-muted transition-transform group-hover:translate-x-0.5"

@@ -9,7 +9,7 @@ import unittest
 from win_engine.core.config import Settings
 from win_engine.feedback.cloud_sync import CloudSyncService, _hash
 from win_engine.feedback.history_store import HistoryStore
-from win_engine.feedback.migrations import CURRENT_SCHEMA_VERSION
+from win_engine.feedback.migrations import CURRENT_SCHEMA_VERSION, ClosingConnection
 from win_engine.feedback.studio_tests import StudioTestStore
 
 
@@ -54,7 +54,7 @@ class CloudSyncTests(unittest.TestCase):
         return Settings(**values)
 
     def test_schema_v8_contains_durable_sync_tables(self):
-        with sqlite3.connect(self.path) as connection:
+        with sqlite3.connect(self.path, factory=ClosingConnection) as connection:
             self.assertEqual(connection.execute("PRAGMA user_version").fetchone()[0], CURRENT_SCHEMA_VERSION)
             tables = {row[0] for row in connection.execute("SELECT name FROM sqlite_master WHERE type='table'")}
         self.assertIn("cloud_sync_packages", tables)
@@ -82,7 +82,7 @@ class CloudSyncTests(unittest.TestCase):
         self.assertEqual(status["mapped_packages"], 1)
         self.assertEqual(status["pending_uploads"], 1)
         self.assertEqual(status["synced_packages"], 0)
-        with sqlite3.connect(self.path) as connection:
+        with sqlite3.connect(self.path, factory=ClosingConnection) as connection:
             payload = json.loads(connection.execute("SELECT payload_json FROM cloud_sync_outbox").fetchone()[0])
         self.assertEqual(payload["analysis"]["package"]["description"], "Complete package")
         self.assertEqual(payload["selection"]["generated_package_id"], "package-a")
@@ -103,7 +103,7 @@ class CloudSyncTests(unittest.TestCase):
         self.store.record_performance_snapshot("video-123", 24, views=500, likes=30, avg_view_percentage=68, snapshot_window="24h")
         source_service = CloudSyncService(self.settings())
         self.assertEqual(source_service._stage_local_packages(), 1)
-        with sqlite3.connect(self.path) as connection:
+        with sqlite3.connect(self.path, factory=ClosingConnection) as connection:
             sync_uuid, revision, content_hash, payload_json = connection.execute(
                 "SELECT sync_uuid,revision,content_hash,payload_json FROM cloud_sync_outbox"
             ).fetchone()
@@ -165,7 +165,7 @@ class CloudSyncTests(unittest.TestCase):
         studio.update(test_id, {"outcome": "winner", "winner_variant": "B", "watch_time_share": {"A": 45, "B": 55}})
 
         self.assertEqual(CloudSyncService(self.settings())._stage_local_packages(), 1)
-        with sqlite3.connect(self.path) as connection:
+        with sqlite3.connect(self.path, factory=ClosingConnection) as connection:
             sync_uuid, revision, content_hash, payload_json = connection.execute(
                 "SELECT sync_uuid,revision,content_hash,payload_json FROM cloud_sync_outbox"
             ).fetchone()
@@ -191,7 +191,7 @@ class CloudSyncTests(unittest.TestCase):
         self.assertEqual(len(StudioTestStore(target_store).tests(target_run)), 1)
         # This device holds what the cloud copy lost, so it sends it back once.
         self.assertEqual(target._stage_local_packages(), 1)
-        with sqlite3.connect(target_path) as connection:
+        with sqlite3.connect(target_path, factory=ClosingConnection) as connection:
             restored = json.loads(connection.execute("SELECT payload_json FROM cloud_sync_outbox").fetchone()[0])
         self.assertEqual(restored["analysis"]["title"], "Set up OBS Studio")
         self.assertEqual(restored["studio_tests"][0]["winner_variant"], "B")
@@ -206,7 +206,7 @@ class CloudSyncTests(unittest.TestCase):
         self.store.record_performance_snapshot("video-obs", 168, views=900, snapshot_window="7d")
         service = CloudSyncService(self.settings())
         self.assertEqual(service._stage_local_packages(), 1)
-        with sqlite3.connect(self.path) as connection:
+        with sqlite3.connect(self.path, factory=ClosingConnection) as connection:
             sync_uuid, revision, payload_json = connection.execute(
                 "SELECT sync_uuid,revision,payload_json FROM cloud_sync_outbox").fetchone()
             connection.execute("DELETE FROM cloud_sync_outbox")

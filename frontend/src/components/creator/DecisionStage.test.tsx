@@ -50,6 +50,39 @@ beforeEach(() => {
 
 afterEach(() => vi.unstubAllGlobals());
 
+describe("DecisionStage: what the backend says about the chosen title", () => {
+  it("shows what the title does and where its style is mostly seen", () => {
+    renderStage(DATA, { ...SELECTED, whySuggested: "It asks: “What if humans vanished?”", bestFor: "Shorts feed" });
+    expect(screen.getByTestId("what-title-does")).toHaveTextContent("It asks: “What if humans vanished?”");
+    expect(screen.getByText("Approach: direct · Mostly seen in: Shorts feed")).toBeInTheDocument();
+    expect(screen.queryByText(/Intended use/)).not.toBeInTheDocument();
+  });
+
+  it("shows nothing in place of an empty why_click", () => {
+    renderStage(DATA, { ...SELECTED, whySuggested: "", bestFor: "" });
+    expect(screen.queryByTestId("what-title-does")).not.toBeInTheDocument();
+    expect(screen.getByText("Approach: direct")).toBeInTheDocument();
+    expect(document.body.textContent).not.toMatch(/primary generated recommendation|generated title alternative/);
+  });
+
+  it("describes the wording score in the backend's own words when it sends them", () => {
+    const meaning =
+      "Grades the title's wording against this tool's own checklist. It is not a CTR prediction and not a views prediction.";
+    renderStage(
+      { ...DATA, ctr_prediction: { kind: "title_wording_heuristic", is_prediction: false, label: "STRONG", label_meaning: meaning } },
+      SELECTED,
+    );
+    expect(screen.getByTestId("wording-meaning")).toHaveTextContent(`Title wording: ${meaning}`);
+    // The grade ("STRONG") is not shown: it would read as a result.
+    expect(document.body.textContent).not.toMatch(/STRONG/);
+  });
+
+  it("adds no such line when the backend sent none", () => {
+    renderStage(DATA, SELECTED);
+    expect(screen.queryByTestId("wording-meaning")).not.toBeInTheDocument();
+  });
+});
+
 describe("DecisionStage", () => {
   it("offers the YouTube Studio test before publishing, even before a package is chosen", async () => {
     renderStage();
@@ -78,10 +111,27 @@ describe("DecisionStage", () => {
       SELECTED,
     );
 
-    expect(screen.getByText("Opportunity: 48 / 100. Title quality: 7.4 / 10.")).toBeInTheDocument();
+    expect(screen.getByText("Opportunity: 48 / 100. Title wording: 7.4 / 10.")).toBeInTheDocument();
+    // Said where the scores are: they are wording heuristics that have not related to views.
+    expect(screen.getByText(/no score related to their views/)).toBeInTheDocument();
     // The score has no title input, so it cannot tell the options apart.
     expect(screen.getByText(/the same for every package option/)).toBeInTheDocument();
     expect(screen.queryByText(/help compare packaging/)).not.toBeInTheDocument();
     expect(document.body.textContent).not.toMatch(PREDICTION_CLAIM);
+  });
+});
+
+describe("DecisionStage: a failed package beside its copy control", () => {
+  it("marks a RED package next to the whole-package copy button, which stays", () => {
+    const red = { status: "fail", passed: false, verdict: "RED", rules_version: "v3-test", issues: ["The title contradicts the script."] };
+    renderStage({ ...DATA, generation_quality: red }, SELECTED);
+    expect(screen.getByTestId("failed-gate-chip")).toHaveTextContent("Failed the accuracy and rules check: not upload-ready");
+    expect(screen.getByRole("button", { name: /copy selected upload package/i })).toBeInTheDocument();
+  });
+
+  it("shows no mark for a package that did not fail", () => {
+    renderStage({ ...DATA, generation_quality: { verdict: "GREEN", rules_version: "v3-test" } }, SELECTED);
+    expect(screen.queryByTestId("failed-gate-chip")).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /copy selected upload package/i })).toBeInTheDocument();
   });
 });

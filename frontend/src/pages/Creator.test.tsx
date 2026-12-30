@@ -8,6 +8,7 @@ import { mutationKeys } from "@/hooks/queryKeys";
 import { resetSaveQueues } from "@/lib/saveQueue";
 import { creatorFormDefaults, type CreatorFormValues } from "@/schemas/creator";
 import type { AnalyzeResponse } from "@/api/types";
+import { GATE_GREEN, UPLOAD_CHECKLIST } from "@/test/fixtures/gate";
 
 // Two saved packages plus a title-only variant, as `/analyze` returns them.
 const RESULT: AnalyzeResponse = {
@@ -44,6 +45,9 @@ const RESULT: AnalyzeResponse = {
 const SUBMITTED: CreatorFormValues = { ...creatorFormDefaults, script: "Silence says everything.", format_choice: "short" };
 
 let fetchMock: ReturnType<typeof vi.fn>;
+/** What `/youtube/channel/status` answers; no channel unless a test connects one. */
+let channelStatus: Record<string, unknown>;
+const CONNECTED = { configured: true, connected: true, channel: { id: "UCfixturechannel0000001", title: "Kind of Lost" } };
 /** Answers to selection saves, released one at a time by the test. */
 let pendingSaves: Array<() => void>;
 
@@ -102,8 +106,10 @@ beforeEach(() => {
   // The save queue outlives the page, as it does in the app; each test starts it afresh.
   resetSaveQueues();
   pendingSaves = [];
+  channelStatus = {};
   fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
     const path = String(url);
+    if (path === "/youtube/channel/status") return json(channelStatus);
     if (path === "/analyze" && init?.method === "POST") return json(RESULT);
     if (path === "/api/history/runs/42" && (init?.method ?? "GET") === "GET") {
       return json({ id: 42, selected_package: null });
@@ -131,7 +137,7 @@ describe("Creator setup", () => {
     expect(within(group).getByRole("radio", { name: /Short/ })).toBeChecked();
     expect(within(group).getByRole("radio", { name: /Long video/ })).not.toBeChecked();
     expect(within(group).getByRole("radio", { name: /Not sure/ })).not.toBeChecked();
-    expect(screen.getByText(/#shorts leads the hashtags, a focused tag set, no chapters/)).toBeInTheDocument();
+    expect(screen.getByText(/a focused tag set that always keeps your fixed tags yt and shorts, and no chapters/)).toBeInTheDocument();
     expect(screen.getByTestId("setup-summary")).toHaveTextContent("Short · English · Global");
   });
 
@@ -201,6 +207,82 @@ describe("Creator setup", () => {
     expect(analyzeBodies()[0]).not.toHaveProperty("video_format");
   });
 
+  it("is for the connected channel unless told otherwise, and sends an empty target channel", async () => {
+    channelStatus = CONNECTED;
+    const user = userEvent.setup();
+    renderWith(newClient(), "/creator");
+
+    const group = await screen.findByRole("group", { name: "This video is for" });
+    // The connected channel is named once its status has loaded.
+    expect(await within(group).findByRole("radio", { name: /Kind of Lost/ })).toBeChecked();
+    expect(within(group).getByRole("radio", { name: /Another channel/ })).not.toBeChecked();
+    expect(screen.queryByLabelText("Channel name")).not.toBeInTheDocument();
+
+    await user.type(screen.getByLabelText("Script"), "Silence says everything.");
+    await user.click(screen.getByRole("button", { name: "Generate package" }));
+
+    await waitFor(() => expect(analyzeBodies()).toHaveLength(1));
+    expect(analyzeBodies()[0]).toHaveProperty("target_channel", "");
+    expect(analyzeBodies()[0]).not.toHaveProperty("target_channel_mode");
+  });
+
+  it("asks for the other channel's name, sends it, and remembers the choice", async () => {
+    channelStatus = CONNECTED;
+    const user = userEvent.setup();
+    const first = renderWith(newClient(), "/creator");
+
+    await user.type(await screen.findByLabelText("Script"), "If every human vanished…");
+    const generate = screen.getByRole("button", { name: "Generate package" });
+    expect(generate).toBeEnabled();
+
+    await user.click(screen.getByRole("radio", { name: /Another channel/ }));
+    // Without a name the run would quietly use the connected channel's history.
+    expect(generate).toBeDisabled();
+    expect(generate).toHaveAccessibleDescription("Name the channel this video is for, or choose your connected channel.");
+    expect(screen.getByText("This tool only has history for Kind of Lost, so none of it is applied to this video.")).toBeInTheDocument();
+
+    await user.type(screen.getByLabelText("Channel name"), "  Therla Bro Facts ");
+    expect(generate).toBeEnabled();
+    await user.click(generate);
+
+    await waitFor(() => expect(analyzeBodies()).toHaveLength(1));
+    expect(analyzeBodies()[0]).toMatchObject({ script: "If every human vanished…", target_channel: "Therla Bro Facts" });
+
+    // The next visit starts from the same channel.
+    await waitFor(() =>
+      expect(JSON.parse(localStorage.getItem("win-engine-target-channel") ?? "{}")).toMatchObject({
+        target_channel_mode: "other",
+        target_channel: "Therla Bro Facts",
+      }),
+    );
+    first.unmount();
+    renderWith(newClient(), "/creator");
+    expect(await screen.findByRole("radio", { name: /Another channel/ })).toBeChecked();
+    expect(screen.getByLabelText("Channel name")).toHaveValue("Therla Bro Facts");
+  });
+
+  it("goes back to the connected channel with an empty target, keeping the name for next time", async () => {
+    localStorage.setItem(
+      "win-engine-target-channel",
+      JSON.stringify({ target_channel_mode: "other", target_channel: "Therla Bro Facts" }),
+    );
+    const user = userEvent.setup();
+    renderWith(newClient(), "/creator");
+
+    expect(await screen.findByRole("radio", { name: /Another channel/ })).toBeChecked();
+    // No channel is connected in this test: the option says so instead of naming one.
+    await user.click(screen.getByRole("radio", { name: /My connected channel/ }));
+    await user.type(screen.getByLabelText("Script"), "Silence says everything.");
+    await user.click(screen.getByRole("button", { name: "Generate package" }));
+
+    await waitFor(() => expect(analyzeBodies()).toHaveLength(1));
+    expect(analyzeBodies()[0]).toHaveProperty("target_channel", "");
+    expect(JSON.parse(localStorage.getItem("win-engine-target-channel") ?? "{}")).toEqual({
+      target_channel_mode: "connected",
+      target_channel: "Therla Bro Facts",
+    });
+  });
+
   it("moves between the format cards with the arrow keys", async () => {
     const user = userEvent.setup();
     renderWith(newClient(), "/creator");
@@ -244,6 +326,82 @@ describe("Creator setup", () => {
     expect(within(trigger).getByText("2 filled")).toBeInTheDocument();
   });
 
+  it("sends the channel package fields that are filled, and only those", async () => {
+    const user = userEvent.setup();
+    renderWith(newClient(), "/creator");
+
+    const trigger = await screen.findByRole("button", { name: /For your channel package \(optional\)/ });
+    expect(trigger).toHaveAttribute("aria-expanded", "false");
+    await user.click(trigger);
+    expect(screen.getByLabelText("Sources")).toHaveAccessibleDescription(
+      "Where the facts come from. Shown after 'Sources:' in the description.",
+    );
+    await user.type(screen.getByLabelText("Your own title ideas"), "The night you left{Enter}Nobody asked");
+    await user.type(screen.getByLabelText("Your own tags"), "sad quotes, letting go");
+    await user.type(screen.getByLabelText("Uploads per day"), "2");
+    expect(within(trigger).getByText("3 filled")).toBeInTheDocument();
+    // The other optional card keeps its own count.
+    expect(within(screen.getByRole("button", { name: /More details \(optional\)/ })).getByText("None filled")).toBeInTheDocument();
+
+    await user.type(screen.getByLabelText("Script"), "Silence says everything.");
+    await user.click(screen.getByRole("button", { name: "Generate package" }));
+
+    await waitFor(() => expect(analyzeBodies()).toHaveLength(1));
+    const body = analyzeBodies()[0]!;
+    expect(body).toMatchObject({ title_ideas: "The night you left\nNobody asked", tag_ideas: "sad quotes, letting go", uploads_per_day: 2 });
+    for (const field of ["description_line", "description_facts", "sources", "credits"]) expect(body).not.toHaveProperty(field);
+  });
+
+  it("says which channels the channel package fields are used for, and what hashtags in the line do", async () => {
+    const user = userEvent.setup();
+    renderWith(newClient(), "/creator");
+
+    // Said on the closed card, so it is read before anything is typed.
+    const trigger = await screen.findByRole("button", { name: /For your channel package \(optional\)/ });
+    expect(trigger).toHaveTextContent(
+      "The app makes that package only for a channel it has saved rules for; for any other channel, what you write here is not used.",
+    );
+    await user.click(trigger);
+    expect(screen.getByLabelText("Who is this video for?")).toHaveAccessibleDescription(
+      "One line for the description, in your words. Hashtags written at the end of it are used as your own hashtags in the description.",
+    );
+  });
+
+  it("sends the who-is-this-for line with its hashtags as they were typed", async () => {
+    const user = userEvent.setup();
+    renderWith(newClient(), "/creator");
+
+    await user.click(await screen.findByRole("button", { name: /For your channel package \(optional\)/ }));
+    await user.type(screen.getByLabelText("Who is this video for?"), "For anyone who stayed too long #healing #lettinggo");
+    await user.type(screen.getByLabelText("Script"), "Silence says everything.");
+    await user.click(screen.getByRole("button", { name: "Generate package" }));
+
+    await waitFor(() => expect(analyzeBodies()).toHaveLength(1));
+    expect(analyzeBodies()[0]).toMatchObject({ description_line: "For anyone who stayed too long #healing #lettinggo" });
+  });
+
+  it("refuses an uploads-per-day number the backend would reject", async () => {
+    const user = userEvent.setup();
+    renderWith(newClient(), "/creator");
+
+    await user.type(await screen.findByLabelText("Script"), "Silence says everything.");
+    await user.click(screen.getByRole("button", { name: /For your channel package \(optional\)/ }));
+    await user.type(screen.getByLabelText("Uploads per day"), "9");
+    await user.click(screen.getByRole("button", { name: "Generate package" }));
+
+    expect(await screen.findByText("Enter a whole number from 0 to 6.")).toBeInTheDocument();
+    expect(analyzeBodies()).toHaveLength(0);
+  });
+
+  it("shows the channel package fields of the last run again when editing", async () => {
+    const user = userEvent.setup();
+    renderWith(await clientWithResult(RESULT, { ...SUBMITTED, credits: "Music: Pixabay" }), "/creator?edit=1");
+
+    await user.click(await screen.findByRole("button", { name: /For your channel package \(optional\)/ }));
+    expect(screen.getByLabelText("Your own tags")).toHaveValue("");
+    expect(screen.getByLabelText("Credits for this video")).toHaveValue("Music: Pixabay");
+  });
+
   it("puts language, the summary and Generate in a side panel on wide screens", async () => {
     const original = window.matchMedia;
     window.matchMedia = vi.fn().mockImplementation((query: string) => ({
@@ -263,7 +421,7 @@ describe("Creator setup", () => {
       const panel = await screen.findByRole("complementary", { name: "Your package" });
       expect(within(panel).getByTestId("setup-summary")).toHaveTextContent("Short · English · Global");
       expect(within(panel).getByRole("combobox", { name: "Output language" })).toBeInTheDocument();
-      expect(within(panel).getByText(/#shorts leads the hashtags/)).toBeInTheDocument();
+      expect(within(panel).getByText(/always keeps your fixed tags yt and shorts/)).toBeInTheDocument();
       expect(within(panel).getByRole("button", { name: "Generate package" })).toBeDisabled();
       // One Generate button and one set of language fields: no bottom bar on wide screens.
       expect(screen.queryByTestId("setup-bar")).not.toBeInTheDocument();
@@ -520,5 +678,138 @@ describe("Creator results", () => {
 
     expect(await screen.findByText("No decision to review yet")).toBeInTheDocument();
     expect(screen.getByText("No package chosen yet")).toBeInTheDocument();
+  });
+});
+
+describe("Creator results: channel scope and the pre-upload checklist", () => {
+  it("says the connected channel's history was applied, naming the channel", async () => {
+    channelStatus = CONNECTED;
+    await renderResults("/creator", { ...RESULT, creator_brief: { channel_scope: "connected", target_channel: "" } });
+
+    const header = screen.getByRole("region", { name: "This package" });
+    await waitFor(() =>
+      expect(within(header).getByTestId("channel-scope")).toHaveTextContent("Channel history: applied (Kind of Lost)."),
+    );
+    expect(within(header).getByTestId("channel-scope")).toHaveAttribute("data-applied", "true");
+  });
+
+  it("says the history was not applied for a video made for another channel", async () => {
+    channelStatus = CONNECTED;
+    await renderResults("/creator", {
+      ...RESULT,
+      creator_brief: { channel_scope: "other", target_channel: "Therla Bro Facts" },
+    });
+
+    const scope = screen.getByTestId("channel-scope");
+    await waitFor(() =>
+      expect(scope).toHaveTextContent(
+        "Channel history: not applied: this video is for Therla Bro Facts, and this tool only has history for Kind of Lost.",
+      ),
+    );
+    expect(scope).toHaveAttribute("data-applied", "false");
+  });
+
+  it("says nothing about channel history for a run that never recorded it", async () => {
+    await renderResults();
+    expect(screen.queryByTestId("channel-scope")).not.toBeInTheDocument();
+  });
+
+  it("opens Before you publish with the checklist, what needs doing first", async () => {
+    await renderResults("/creator?tab=publish", { ...RESULT, generation_quality: GATE_GREEN, upload_checklist: UPLOAD_CHECKLIST });
+
+    const checklist = await screen.findByTestId("upload-checklist");
+    const statuses = within(checklist).getAllByTestId("checklist-item").map((item) => item.getAttribute("data-status"));
+    // The opening seconds lead, as the backend lists them; then what needs doing.
+    expect(statuses).toEqual(["check", "action", "action", "check", "ok", "info", "info"]);
+    expect(within(checklist).getByText("Made for kids answer")).toBeInTheDocument();
+    // It comes before the decision and the manual acknowledgements.
+    const publish = screen.getByRole("tabpanel", { name: "Before you publish" });
+    expect(publish.firstElementChild?.firstElementChild).toBe(checklist);
+  });
+
+  it("shows no checklist block for a run that has none", async () => {
+    await renderResults("/creator?tab=publish");
+    expect(screen.queryByTestId("upload-checklist")).not.toBeInTheDocument();
+  });
+});
+
+describe("Creator results: the package shaped for the channel", () => {
+  it("shows it directly above the general package", async () => {
+    await renderResults("/creator", {
+      ...RESULT,
+      channel_package: { profile: { key: "kol", name: "Kind of Lost", timezone: "Asia/Kolkata" }, title: "You were never too much" },
+    });
+
+    const card = await screen.findByTestId("channel-package");
+    expect(within(card).getByRole("heading", { name: "Ready for Kind of Lost" })).toBeInTheDocument();
+    const general = screen.getByTestId("package-card");
+    expect(card.compareDocumentPosition(general) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
+  it("shows a package that has tags and a posting-time plan but no title", async () => {
+    await renderResults("/creator", {
+      ...RESULT,
+      channel_package: {
+        profile: { key: "kol", name: "Kind of Lost", timezone: "Asia/Kolkata" },
+        title: "",
+        titles: [],
+        description: "",
+        tags: ["sad quotes", "yt", "shorts"],
+        timing_ideas: {
+          timezone: "Asia/Kolkata",
+          uploads_per_day: 1,
+          slots: [
+            { label: "Night", time_local: "22:00", window: "22:00-23:59", why: "", tested_videos: 0, median_views: null, status: "never tried" },
+          ],
+          tested: [],
+          plan: ["Post at 22:00 for 14 days."],
+          how_to_judge: [],
+          verdict: "No posting time is proven better yet.",
+          evidence_videos: 0,
+        },
+        notes: ["The titles could not be shaped for this channel; they are shown as written."],
+      },
+    });
+
+    const card = await screen.findByTestId("channel-package");
+    expect(within(card).getByTestId("channel-tags")).toHaveTextContent("sad quotes, yt, shorts");
+    expect(within(card).getByRole("region", { name: "Posting-time plan" })).toHaveTextContent("Never tried");
+    expect(within(card).getByTestId("channel-notes")).toHaveTextContent(
+      "The titles could not be shaped for this channel; they are shown as written.",
+    );
+    expect(within(card).queryByRole("region", { name: "Title choices" })).not.toBeInTheDocument();
+  });
+
+  it("shows what was changed in the description, and each title once", async () => {
+    const long = "Deep quotes about life that nobody ever told you about";
+    await renderResults("/creator", {
+      ...RESULT,
+      channel_package: {
+        profile: { key: "kol", name: "Kind of Lost", timezone: "Asia/Kolkata" },
+        title: "You were never too much",
+        titles: ["You were never too much", long],
+        origins: ["the tool", "your idea"],
+        moved_down: [{ title: long, reason: "longer than 50 characters" }],
+        description: "Some people leave quietly.\n\n#shorts #quotes",
+        description_notes: ["The body was shortened to keep the description within 4,900 characters."],
+      },
+    });
+
+    const card = await screen.findByTestId("channel-package");
+    expect(within(card).getByTestId("channel-description-notes")).toHaveTextContent(
+      "The body was shortened to keep the description within 4,900 characters.",
+    );
+    expect(within(within(card).getByTestId("channel-titles")).getAllByRole("listitem")).toHaveLength(1);
+    expect(within(card).getAllByRole("button", { name: `Copy title: ${long}` })).toHaveLength(1);
+  });
+
+  it.each([["missing", undefined], ["empty", {}]])("shows nothing new when it is %s", async (_name, channel_package) => {
+    await renderResults("/creator", { ...RESULT, channel_package });
+    const general = await screen.findByTestId("package-card");
+    expect(screen.queryByTestId("channel-package")).not.toBeInTheDocument();
+    // The general package is still all the tab holds.
+    const tab = screen.getByRole("tabpanel", { name: "Package" });
+    expect(tab.children).toHaveLength(1);
+    expect(tab).toContainElement(general);
   });
 });

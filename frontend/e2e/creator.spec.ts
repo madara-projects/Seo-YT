@@ -24,10 +24,58 @@ const RESULT = {
   ],
 };
 
-async function mockAnalyze(page: Page, bodies: unknown[]) {
+// The longest title is over the channel's 50 characters, so it was moved down; it is still in `titles`.
+const LONG_TITLE = "Deep quotes about life that nobody ever told you about";
+
+/** `channel_package` as the backend joins it for a channel it holds a profile for. */
+const CHANNEL_PACKAGE = {
+  profile: { key: "kind_of_lost", name: "Kind of Lost", timezone: "Asia/Kolkata" },
+  title: "You were never too much",
+  titles: ["You were never too much", "The night you stopped asking", LONG_TITLE],
+  origins: ["your idea", "the tool", "the tool"],
+  moved_down: [{ title: LONG_TITLE, reason: "longer than 50 characters" }],
+  title_notes: ["1 title is longer than this channel's 50 characters and was moved down."],
+  tags: ["sad quotes", "letting go", "moving on quotes", "yt", "shorts"],
+  tags_added: [{ tag: "moving on quotes", seed: "letting go" }],
+  tag_notes: ["Your own 2 tags come first.", "Added 1 tag from YouTube's search suggestions about this video."],
+  description: "Some people leave quietly.\n\nFor anyone who stayed too long.\n\n#shorts #healing #quotes\n\nMusic: Pixabay",
+  hashtags: ["#shorts", "#healing", "#quotes"],
+  description_notes: [
+    "No exact quote was given, so the description starts with its opening line.",
+    "Your own hashtags come right after #shorts.",
+    "Left out a made-up hashtag: #sadquotesforyou.",
+  ],
+  timing_ideas: {
+    timezone: "Asia/Kolkata",
+    uploads_per_day: 2,
+    slots: [
+      { label: "Night", time_local: "22:00", window: "22:00-23:59", why: "The hour of this channel's best first hours so far.", tested_videos: 31, median_views: 1098, status: "tried" },
+      { label: "Morning", time_local: "09:00", window: "08:00-09:59", why: "", tested_videos: 0, median_views: null, status: "never tried" },
+    ],
+    tested: [{ window: "22:00-23:59", videos: 31, median_views: 1098, best_title: "Silence says everything" }],
+    plan: ["Post at 22:00 and 09:00 for 14 days."],
+    how_to_judge: ["Compare the views of each film 48 hours after it went out."],
+    verdict: "No posting time is proven better yet.",
+    evidence_videos: 31,
+  },
+  notes: ["House rules from this channel's YouTube Studio numbers of 29 December 2026."],
+};
+
+/** What the creator types into "For your channel package (optional)", by label, and the request field it becomes. */
+const CHANNEL_FIELDS = [
+  { label: "Your own title ideas", field: "title_ideas", typed: "The night you left\nNobody asked", sent: "The night you left\nNobody asked" },
+  { label: "Your own tags", field: "tag_ideas", typed: "sad quotes, letting go", sent: "sad quotes, letting go" },
+  { label: "Who is this video for?", field: "description_line", typed: "For anyone who stayed too long #healing", sent: "For anyone who stayed too long #healing" },
+  { label: "Uploads per day", field: "uploads_per_day", typed: "2", sent: 2 },
+  { label: "Facts for the description", field: "description_facts", typed: "Most people never say goodbye out loud.", sent: "Most people never say goodbye out loud." },
+  { label: "Sources", field: "sources", typed: "A study of 2,000 adults, 2024", sent: "A study of 2,000 adults, 2024" },
+  { label: "Credits for this video", field: "credits", typed: "Music: Pixabay", sent: "Music: Pixabay" },
+] as const;
+
+async function mockAnalyze(page: Page, bodies: unknown[], result: unknown = RESULT) {
   await page.route("**/analyze", (route) => {
     bodies.push(route.request().postDataJSON());
-    return route.fulfill({ json: RESULT });
+    return route.fulfill({ json: result });
   });
   await page.route("**/api/history/runs/9001", (route) => route.fulfill({ json: { id: 9001, selected_package: null } }));
   await page.route("**/api/history/runs/9001/selection", (route) => route.fulfill({ json: { status: "selected" } }));
@@ -116,6 +164,91 @@ test.describe("Creator", () => {
       window.dispatchEvent(new PopStateEvent("popstate"));
     });
     await expect(page.getByRole("tab", { name: "Before you publish" })).toHaveAttribute("aria-selected", "true");
+  });
+
+  test("sends the channel package fields and shows the package shaped for the channel", async ({ page }) => {
+    const errors = collectErrors(page);
+    const bodies: unknown[] = [];
+    await mockAnalyze(page, bodies, { ...RESULT, channel_package: CHANNEL_PACKAGE });
+    await page.goto("/creator");
+    await page.getByLabel("Script").fill("Some people leave quietly.");
+
+    // The group is closed at first, and says on its face which channels it is used for.
+    const group = page.getByRole("button", { name: /For your channel package \(optional\)/ });
+    await expect(group).toHaveAttribute("aria-expanded", "false");
+    await expect(group).toContainText("for any other channel, what you write here is not used.");
+    await group.click();
+    for (const { label, typed } of CHANNEL_FIELDS) {
+      await page.getByLabel(label, { exact: true }).fill(typed);
+    }
+    await expect(group).toContainText("7 filled");
+    await expect(page.getByText("Hashtags written at the end of it are used as your own hashtags in the description.")).toBeVisible();
+    await page.getByRole("button", { name: "Generate package" }).click();
+
+    const card = page.getByTestId("channel-package");
+    await expect(card.getByRole("heading", { name: "Ready for Kind of Lost" })).toBeVisible();
+    expect(bodies).toEqual([
+      expect.objectContaining(Object.fromEntries(CHANNEL_FIELDS.map(({ field, sent }) => [field, sent]))),
+    ]);
+
+    // The titles: the first pick, and the moved-down one only under its reason.
+    const choices = card.getByTestId("channel-titles").getByRole("listitem");
+    await expect(choices).toHaveCount(2);
+    await expect(choices.first()).toContainText("You were never too much");
+    await expect(choices.first()).toContainText("First pick");
+    await expect(choices.first()).toContainText("From: your idea");
+    await expect(card.getByTestId("channel-moved-down")).toContainText(`${LONG_TITLE}: longer than 50 characters`);
+    await expect(card.getByRole("button", { name: `Copy title: ${LONG_TITLE}` })).toHaveCount(1);
+
+    // The description with what was changed in it, the tags, and the plan.
+    await expect(card.getByTestId("channel-description")).toContainText("For anyone who stayed too long.");
+    const descriptionNotes = card.getByTestId("channel-description-notes");
+    for (const note of CHANNEL_PACKAGE.description_notes) await expect(descriptionNotes).toContainText(note);
+    await expect(card.getByTestId("channel-tags")).toHaveText("sad quotes, letting go, moving on quotes, yt, shorts");
+    await expect(card.getByTestId("channel-tag-notes")).toContainText("Your own 2 tags come first.");
+    const plan = card.getByRole("region", { name: "Posting-time plan" });
+    await expect(plan.getByTestId("channel-verdict")).toHaveText("No posting time is proven better yet.");
+    const slots = plan.getByRole("table", { name: "Planned posting times" }).getByRole("row");
+    await expect(slots.nth(1)).toContainText("22:00");
+    await expect(slots.nth(1)).toContainText("Tried");
+    await expect(slots.nth(2)).toContainText("Never tried");
+    await expect(plan).toContainText("Post at 22:00 and 09:00 for 14 days.");
+    await expect(plan.getByRole("table", { name: "Your past uploads by posting time" })).toContainText("22:00-23:59");
+    await expect(card.getByTestId("channel-notes")).toContainText("House rules from this channel's YouTube Studio numbers");
+
+    // It sits above the general package, which is still there.
+    const above = await card.boundingBox();
+    const general = await page.getByTestId("package-card").boundingBox();
+    expect(above && general && above.y + above.height <= general.y).toBe(true);
+    await page.screenshot({ path: "screenshots/creator-channel-package.png", fullPage: true });
+
+    expect(errors).toEqual([]);
+  });
+
+  test("shows no channel package card for a channel without one", async ({ page }) => {
+    const bodies: unknown[] = [];
+    await mockAnalyze(page, bodies, { ...RESULT, channel_package: {} });
+    await page.goto("/creator");
+    await page.getByLabel("Script").fill("Silence says everything.");
+    await page.getByRole("button", { name: "Generate package" }).click();
+
+    await expect(page.getByTestId("package-card")).toContainText("Why silence hurts more than words");
+    await expect(page.getByTestId("channel-package")).toHaveCount(0);
+    // Nothing was typed into the group, so none of its fields went out.
+    expect(bodies).toHaveLength(1);
+    for (const { field } of CHANNEL_FIELDS) expect(bodies[0]).not.toHaveProperty(field);
+  });
+
+  test("lays out the channel package without horizontal overflow on phones", async ({ page }) => {
+    await page.setViewportSize(VIEWPORTS.mobile);
+    await mockAnalyze(page, [], { ...RESULT, channel_package: CHANNEL_PACKAGE });
+    await page.goto("/creator");
+    await page.getByLabel("Script").fill("Some people leave quietly.");
+    await page.getByRole("button", { name: "Generate package" }).click();
+    await expect(page.getByTestId("channel-package")).toBeVisible();
+
+    await expectNoHorizontalOverflow(page);
+    await page.screenshot({ path: "screenshots/creator-channel-package-mobile.png", fullPage: true });
   });
 
   for (const [name, viewport] of Object.entries(VIEWPORTS)) {

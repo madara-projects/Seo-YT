@@ -212,12 +212,16 @@ class OddNumberTests(unittest.TestCase):
         bad_window = {"reliable": True, "sample_size": 30,
                       "windows": [{"day": "monday", "activity": "high", "start_hour": float("inf")}]}
         timing = build_upload_timing([], channel_analytics={"audience_activity": bad_window}, timezone_name="UTC", now=now)
-        self.assertEqual(timing["basis"], "general_recommendation")
+        # Gate v3: the fixed general window is gone; unreadable data gives no window instead of a crash.
+        self.assertEqual(timing["basis"], "no_reliable_pattern")
+        self.assertIsNone(timing["audience_activity_hint"])
         videos = [{"published_at": f"2026-10-0{day}T10:00:00Z", "views": "many", "average_view_percentage": "n/a"}
                   for day in range(1, 6)]
         timing = build_upload_timing([], channel_analytics={"audience_activity": {**bad_window, "sample_size": "lots"}},
                                      historical_videos=videos, timezone_name="UTC", now=now)
-        self.assertEqual(timing["basis"], "historical_channel_data")
+        # Gate v3: five uploads with unreadable lifetime views are not a pattern, and still do not crash.
+        self.assertEqual(timing["basis"], "no_reliable_pattern")
+        self.assertFalse(timing["personalized"])
 
     def test_non_text_keys_in_unserialisable_research_do_not_crash(self):
         evidence = build_idea_evidence({"youtube_results": [{1: object(), "title": "x"}]})

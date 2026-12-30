@@ -35,6 +35,146 @@ _TOPIC_STOPWORDS = {
 }
 
 
+# --- Which channel a video is for ---------------------------------------------
+#
+# The app stores one connected YouTube channel. A creator with a second channel
+# in another niche used to get the connected channel's learning examples, its
+# "recent titles to avoid" and its personalised upload timing on every package.
+# The brief now says which channel a package is for, and History keeps it.
+
+CHANNEL_SCOPES = ("connected", "other", "none_connected")
+TARGET_CHANNEL_MAX_LENGTH = 120
+CHANNEL_FIELDS = ("target_channel", "channel_scope", "channel_id", "channel_title")
+_CHANNEL_ADDRESS = re.compile(
+    r"(?i)^(?:https?://)?(?:www\.|m\.)?youtube\.com/(?:channel/|c/|user/)?(@?[^/?#\s]+)"
+)
+
+
+def clean_target_channel(value: Any) -> str:
+    """The channel as the creator named it: one line, trimmed, 120 characters at most."""
+
+    return re.sub(r"\s+", " ", str(value or "")).strip()[:TARGET_CHANNEL_MAX_LENGTH].strip()
+
+
+def channel_key(value: Any) -> str:
+    """A channel title, handle, id or address as it is compared.
+
+    Case, spaces and a leading "@" are ignored, so "Kind of Lost",
+    "@kindoflost" and "kind of lost" name one channel. A pasted channel
+    address is read as the handle or id it ends in.
+    """
+
+    text = str(value or "").strip()
+    address = _CHANNEL_ADDRESS.match(text)
+    if address:
+        text = address.group(1)
+    return re.sub(r"\s+", "", text).lstrip("@").casefold()
+
+
+def _connected_names(connected_channel: Any) -> set[str]:
+    connected = connected_channel if isinstance(connected_channel, dict) else {}
+    return {channel_key(connected.get(field)) for field in ("title", "handle", "custom_url", "id")} - {""}
+
+
+def resolve_channel_scope(target_channel: Any, connected_channel: dict[str, Any] | None) -> str:
+    """"connected", "other" or "none_connected" for the channel a creator named.
+
+    ``connected_channel`` is the connected channel's ``{"id", "title"}`` (and
+    ``"handle"`` where known), or None when no channel is connected. Nothing
+    named means the connected channel when there is one. A name is the
+    connected channel only when it equals its title, handle or id (see
+    channel_key); anything else is another channel, whose history this app
+    does not hold.
+    """
+
+    names = _connected_names(connected_channel)
+    key = channel_key(target_channel)
+    if not key:
+        # Something was typed, but it names nothing ("@", "@ "). The request
+        # schema refuses that; a caller that does not go through it gets
+        # "other", so no channel's history is applied on a guess.
+        if clean_target_channel(target_channel):
+            return "other"
+        return "connected" if names else "none_connected"
+    return "connected" if key in names else "other"
+
+
+def channel_fields(target_channel: Any, connected_channel: dict[str, Any] | None) -> dict[str, str]:
+    """The brief's channel fields for a request (see build_creator_brief's ``channel``).
+
+    ``channel_id`` and ``channel_title`` name the channel as it was known when
+    the package was made: the connected channel's for "connected", the
+    creator's own wording for "other". They let a later run tell which saved
+    packages belong to the same channel even after another one is connected.
+    """
+
+    connected = connected_channel if isinstance(connected_channel, dict) else {}
+    target = clean_target_channel(target_channel)
+    scope = resolve_channel_scope(target, connected)
+    if scope == "connected":
+        channel_id, title = str(connected.get("id") or "").strip(), str(connected.get("title") or "").strip()
+    else:
+        channel_id, title = "", target if scope == "other" else ""
+    return {"target_channel": target, "channel_scope": scope, "channel_id": channel_id, "channel_title": title}
+
+
+def brief_channel(creator_brief: dict[str, Any] | None) -> dict[str, str]:
+    """The channel fields a brief carries; ``channel_scope`` is "" when it never stated one.
+
+    Packages saved before this field existed, and callers that do not know the
+    channel, state none: they are treated as they always were.
+    """
+
+    brief = creator_brief if isinstance(creator_brief, dict) else {}
+    fields = {name: str(brief.get(name) or "").strip() for name in CHANNEL_FIELDS}
+    if fields["channel_scope"] not in CHANNEL_SCOPES:
+        fields["channel_scope"] = ""
+    return fields
+
+
+def apply_channel_scope(
+    creator_brief: dict[str, Any], target_channel: Any, connected_channel: dict[str, Any] | None,
+) -> dict[str, Any]:
+    """A copy of the brief that says which channel the package is for."""
+
+    return {**creator_brief, **channel_fields(target_channel, connected_channel)}
+
+
+def saved_for_same_channel(saved: dict[str, Any] | None, current: dict[str, Any] | None) -> bool:
+    """Whether a saved package was made for the channel the current one is for.
+
+    Both arguments carry the brief's channel fields. Used to keep the
+    "titles not to repeat" lists per channel:
+
+    - another channel: only packages saved for that same name, or saved while
+      a channel of that name or id was the connected one. A package that never
+      said which channel it was for is not counted as that channel's.
+    - the connected channel: everything except packages saved for a different
+      named channel, or for a different connected channel.
+    - no channel connected and none named: everything except packages saved
+      for a named channel.
+    """
+
+    old, new = brief_channel(saved), brief_channel(current)
+    if new["channel_scope"] == "other":
+        key = channel_key(new["target_channel"])
+        if old["channel_scope"] == "other":
+            return bool(key) and channel_key(old["target_channel"]) == key
+        if old["channel_scope"] == "connected":
+            return key in ({channel_key(old["channel_id"]), channel_key(old["channel_title"])} - {""})
+        return False
+    if old["channel_scope"] != "other" and new["channel_scope"] != "connected":
+        return True
+    if new["channel_scope"] != "connected":
+        return False
+    if old["channel_scope"] == "other":
+        names = {channel_key(new["channel_id"]), channel_key(new["channel_title"])} - {""}
+        return channel_key(old["target_channel"]) in names
+    if old["channel_scope"] == "connected" and old["channel_id"] and new["channel_id"]:
+        return old["channel_id"] == new["channel_id"]
+    return True
+
+
 def build_creator_brief(
     *,
     script: str,
@@ -56,8 +196,13 @@ def build_creator_brief(
     claim_restrictions: str = "",
     creator_intent: str = "",
     content_constraints: str = "",
+    channel: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Build a compatible brief with truthful field-level provenance."""
+    """Build a compatible brief with truthful field-level provenance.
+
+    ``channel`` is the result of channel_fields: which channel the package is
+    for. Without it the brief states no channel, as before.
+    """
     script_text = script.strip()
     script_lower = script_text.lower()
 
@@ -181,6 +326,13 @@ def build_creator_brief(
         "content_constraints": content_constraints.strip(),
         "field_provenance": field_provenance,
     }
+    if isinstance(channel, dict):
+        # Not a provenance field: it describes where the video goes, not what
+        # it says, and must not change the brief's completeness.
+        stated = brief_channel(channel)
+        stated["target_channel"] = clean_target_channel(stated["target_channel"])
+        if stated["channel_scope"]:
+            brief.update(stated)
 
     applicable = [item for item in field_provenance.values() if item["source"] != "unavailable"]
     known = [item for item in applicable if item["source"] in {"creator_supplied", "inferred"}]

@@ -1,4 +1,5 @@
 import type { PatternSignal } from "@/api/historyTypes";
+import { shortDate } from "./historyFormat";
 import { UNAVAILABLE } from "./utils";
 
 /**
@@ -9,7 +10,64 @@ import { UNAVAILABLE } from "./utils";
  * and never as a zero. Watch time itself is formatted by `formatMinutes`.
  */
 
-/** Opportunity is shown as a whole number; title quality to one decimal. */
+/**
+ * What the tool's own records say about every score it prints, dated so it
+ * stays true: the check behind it was run once, on that data.
+ */
+export const SCORES_UNRELATED_TO_VIEWS =
+  "These scores are local heuristics, not measurements. In a December 2026 check of 46 published Shorts made with this tool, no score related to their views.";
+
+/** The caption under a title's wording score, wherever one is shown. */
+export const TITLE_WORDING_CAPTION =
+  "A wording heuristic on a 0–10 scale. It measures nothing about clicks, search demand or views.";
+
+/** `title_wording_score` when the backend sends it, else the older `title_score`. */
+export function wordingScore(record: { title_wording_score?: unknown; title_score?: unknown } | null | undefined): unknown {
+  const newer = record?.title_wording_score;
+  return typeof newer === "number" && Number.isFinite(newer) ? newer : record?.title_score;
+}
+
+/**
+ * What a ranking by the wording heuristic is, in the backend's own words
+ * (`ranking_note`, `label` or `note`), or "" when it sent none. Text from a
+ * record that claims to be performance evidence is not used: this caption
+ * only ever sits under a heuristic.
+ */
+export function heuristicRankingNote(
+  record:
+    | { basis?: unknown; ranking_note?: unknown; label?: unknown; note?: unknown; performance_evidence?: unknown }
+    | null
+    | undefined,
+): string {
+  if (!record || record.performance_evidence === true) return "";
+  for (const value of [record.ranking_note, record.label, record.note]) {
+    if (typeof value === "string" && value.trim()) return value.trim();
+  }
+  return "";
+}
+
+/**
+ * What the saved-package averages cover, in the backend's own words
+ * (`runs_scope_note`): every package saved in this tool, whichever channel it
+ * was for. The first block that carries one is used; "" when none does.
+ */
+export function runsScopeNote(...records: ReadonlyArray<{ runs_scope_note?: unknown } | null | undefined>): string {
+  for (const record of records) {
+    const note = record?.runs_scope_note;
+    if (typeof note === "string" && note.trim()) return note.trim();
+  }
+  return "";
+}
+
+/** `avg_title_wording_score` when the backend sends it, else the older `avg_title_score`. */
+export function averageWordingScore(
+  record: { avg_title_wording_score?: unknown; avg_title_score?: unknown } | null | undefined,
+): unknown {
+  const newer = record?.avg_title_wording_score;
+  return typeof newer === "number" && Number.isFinite(newer) ? newer : record?.avg_title_score;
+}
+
+/** Opportunity is shown as a whole number; the title wording score to one decimal. */
 export function roundOpportunity(value: unknown): number | null {
   return typeof value === "number" && Number.isFinite(value) ? Math.round(value) : null;
 }
@@ -101,6 +159,16 @@ export function linkedWatchCaption(owned: WatchTimeFields): string {
         ? `your ${withTime.toLocaleString()} linked ${noun(withTime)} with watch time`
         : `your ${(linked ?? 0).toLocaleString()} linked ${noun(linked ?? 0)}`;
   return `Across ${scope}, at each video's highest snapshot — not a 28-day channel total.`;
+}
+
+/**
+ * The caption of a channel figure while Google refuses the saved sign-in. The
+ * figure is the last sync's, so it carries that sync's date and says it is not
+ * current, never "synced 1 mo ago" beside a healthy-looking number.
+ */
+export function lastSyncCaption(figure: string, syncedAt: string | null | undefined): string {
+  const when = syncedAt ? `the last sync on ${shortDate(syncedAt)}` : "the last sync";
+  return `${figure} from ${when}. Not current: reconnect the channel to update it.`;
 }
 
 /**

@@ -47,7 +47,12 @@ export type CalibrationStatus =
 
 export interface CalibrationHalf {
   sample_size?: number;
+  /** The raw window total. The compared figure for Shorts; for long videos a figure only. */
   median_views?: number | null;
+  /** The compared figure for long videos; null when a member's coverage was not given. */
+  median_views_per_covered_day?: number | null;
+  /** The median the two halves are compared on, on the group's own measure. Null for an empty half. */
+  comparison_median?: number | null;
 }
 
 export interface CalibrationGroup {
@@ -55,6 +60,9 @@ export interface CalibrationGroup {
   language?: string;
   sample_size?: number;
   enough_samples?: boolean;
+  /** A group is one format, so never "mixed_formats": Shorts on the window's total, long videos per covered day. */
+  comparison_measure?: "window_total_views" | "views_per_covered_day" | string;
+  comparison_measure_label?: string;
   median_score?: number | null;
   higher_scoring?: CalibrationHalf;
   lower_scoring?: CalibrationHalf;
@@ -67,7 +75,13 @@ export interface ScoreCalibration {
   verdict_label?: string;
   interpretation?: string;
   snapshot_window?: string;
-  outcome_label?: string;
+  /** What the groups listed were compared on; null with the next three when there is no group. */
+  comparison_measure?: "window_total_views" | "views_per_covered_day" | "mixed_formats" | string | null;
+  comparison_measure_label?: string | null;
+  comparison_measure_reason?: string | null;
+  outcome?: string | null;
+  /** The heading for the groups' figures. Null when no group was compared on a known measure. */
+  outcome_label?: string | null;
   sample_size?: number;
   compared_sample_size?: number;
   minimum_group_samples?: number;
@@ -82,6 +96,11 @@ export interface ScoreCalibration {
   needed?: string | null;
   caveats?: string[];
   windows?: Record<string, number>;
+  /**
+   * Why links were left out, by reason: `not_ownership_verified`,
+   * `missing_format_or_language`, `score_not_measured`, `no_completed_snapshot`,
+   * `coverage_unknown`, `window_under_24_hours`.
+   */
   excluded?: Record<string, number>;
   links_considered?: number;
   breakdown_stored_count?: number;

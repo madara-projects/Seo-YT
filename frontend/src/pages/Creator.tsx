@@ -10,7 +10,9 @@ import { PageHeader } from "@/components/common/PageHeader";
 import { ErrorState } from "@/components/common/States";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { AnalysisProgress } from "@/components/creator/AnalysisProgress";
+import { ChannelPackageCard, hasChannelPackage } from "@/components/creator/ChannelPackageCard";
 import { ChecklistStage } from "@/components/creator/ChecklistStage";
+import { UploadChecklist } from "@/components/creator/UploadChecklist";
 import { CompareStage } from "@/components/creator/CompareStage";
 import { DecisionStage } from "@/components/creator/DecisionStage";
 import { InsightsTab } from "@/components/creator/InsightsTab";
@@ -20,10 +22,11 @@ import { SetupScreen } from "@/components/creator/SetupScreen";
 import { useAnalyze, useSelectPackage } from "@/hooks/useAnalyze";
 import { useElapsedSeconds } from "@/hooks/useElapsed";
 import { useHistoryRun } from "@/hooks/useHistory";
+import { useChannelStatus } from "@/hooks/useSystem";
 import { mutationKeys } from "@/hooks/queryKeys";
 import { useUrlState } from "@/hooks/useUrlState";
 import { apiErrorMessage, apiRequestId, formatApiError } from "@/api/client";
-import { buildPackageOptions, researchHasEvidence } from "@/lib/packages";
+import { buildPackageOptions, copyValue, researchHasEvidence } from "@/lib/packages";
 import { queueSave } from "@/lib/saveQueue";
 import {
   RESULT_TABS,
@@ -34,6 +37,7 @@ import {
   type ResultTab,
 } from "@/lib/creatorConstants";
 import { formatLabel, outputLanguageLabel, readRememberedFormat, regionLabel } from "@/lib/creatorFormat";
+import { channelScopeNote, readRememberedTargetChannel, type ChannelHistoryTrace } from "@/lib/targetChannel";
 import { asArray, asObject } from "@/lib/utils";
 import {
   creatorFormDefaults,
@@ -124,10 +128,10 @@ export default function CreatorPage() {
   const form = useForm<CreatorFormValues>({
     resolver: zodResolver(creatorFormSchema),
     // Back on the page during or after a run, the form shows that run's input;
-    // otherwise it starts from the last format chosen.
+    // otherwise it starts from the last format and channel chosen.
     defaultValues: latest?.variables
       ? { ...creatorFormDefaults, ...latest.variables }
-      : { ...creatorFormDefaults, ...readRememberedFormat() },
+      : { ...creatorFormDefaults, ...readRememberedFormat(), ...readRememberedTargetChannel() },
     mode: "onBlur",
   });
 
@@ -149,6 +153,7 @@ export default function CreatorPage() {
     form.reset({
       ...creatorFormDefaults,
       ...readRememberedFormat(),
+      ...readRememberedTargetChannel(),
       ...handoff,
       script: handoff.script,
     });
@@ -244,6 +249,9 @@ export default function CreatorPage() {
       creator_workflow_local: {
         selected_package_id: chosen.packageId,
         selected_package: { ...chosen },
+        // The description as it is pasted: the generated text and the channel
+        // footer from Settings. `description` stays the generated text alone.
+        upload_description: copyValue(chosen, "description"),
         checklist: { ...checklist },
         persistence:
           selectionStatus === "saved"
@@ -304,6 +312,16 @@ export default function CreatorPage() {
   const brief = asObject(data?.creator_brief);
   const sent: Record<string, unknown> | null = submitted ? { ...submitted, video_format: videoFormatFor(submitted) } : null;
   const chip = submitted ? formatChip(submitted, brief) : { text: "Format unknown", tone: "neutral" as EvidenceTone };
+  // Whether the connected channel's history went into this result, as the run itself recorded it.
+  const channelStatus = useChannelStatus();
+  const connectedTitle = channelStatus.data?.connected
+    ? String(channelStatus.data.channel?.title ?? channelStatus.data.latest_sync?.data?.channel?.title ?? "")
+    : "";
+  const scopeNote = channelScopeNote(
+    data?.creator_brief,
+    connectedTitle,
+    asObject(asObject(data?.generation_trace).channel_history) as ChannelHistoryTrace,
+  );
 
   return (
     <div className="mx-auto w-full max-w-page animate-fade-up">
@@ -325,9 +343,10 @@ export default function CreatorPage() {
             }
             writtenWithGemini={data.generation_source === "gemini"}
             warnings={warnings}
+            channelNote={scopeNote}
             onEdit={() => setUrl({ edit: "1", stage: null })}
             onNew={() => {
-              form.reset({ ...creatorFormDefaults, ...readRememberedFormat() });
+              form.reset({ ...creatorFormDefaults, ...readRememberedFormat(), ...readRememberedTargetChannel() });
               setUrl({ edit: "1", tab: null, stage: null });
             }}
             onOpenResearch={() => setTab("research")}
@@ -345,6 +364,11 @@ export default function CreatorPage() {
             </div>
 
             <TabsContent value="package">
+              {hasChannelPackage(data.channel_package) ? (
+                <div className="mb-5">
+                  <ChannelPackageCard pack={data.channel_package} quality={data.generation_quality} />
+                </div>
+              ) : null}
               <PackagingStage
                 data={data}
                 options={options}
@@ -373,10 +397,14 @@ export default function CreatorPage() {
             </TabsContent>
             <TabsContent value="publish">
               <div className="space-y-5">
+                {/* What YouTube's own guidance asks for comes first: it applies whichever package is chosen. */}
+                <UploadChecklist items={data.upload_checklist} />
                 <DecisionStage data={data} selected={chosen} selectionStatus={selectionStatus} onExport={handleExport} />
                 <ChecklistStage
                   selected={chosen}
                   checklist={checklist}
+                  uploadChecklist={data.upload_checklist}
+                  quality={data.generation_quality}
                   onToggle={handleToggleChecklist}
                   onExport={handleExport}
                 />

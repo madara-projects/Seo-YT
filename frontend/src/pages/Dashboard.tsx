@@ -16,10 +16,15 @@ import {
 } from "@/components/dashboard/DashboardSections";
 import { QuickLaunch } from "@/components/dashboard/QuickLaunch";
 import { useCohortLearning, useHistorySummary } from "@/hooks/useHistory";
+import { useChannelStatus } from "@/hooks/useSystem";
 import { apiErrorMessage, apiRequestId } from "@/api/client";
 import { asArray, asObject, formatNumber, UNAVAILABLE } from "@/lib/utils";
 import { formatMinutes, relativeTime, toFiniteNumber } from "@/lib/format";
+import { needsReconnect } from "@/lib/channelFormat";
 import {
+  heuristicRankingNote,
+  runsScopeNote,
+  lastSyncCaption,
   linkedWatchCaption,
   opportunityText,
   titleScoreText,
@@ -51,6 +56,10 @@ export default function DashboardPage() {
   // `channel` is present exactly when a channel is connected, even while its
   // title is still unknown; the last sync's title says nothing about now.
   const isConnected = Boolean(owned.channel);
+  // The summary says a channel is saved; the channel status (the sidebar's
+  // query, so no extra request) says whether Google still accepts its sign-in.
+  const channelStatus = useChannelStatus();
+  const reconnect = isConnected && needsReconnect(channelStatus.data);
   const channelTitle = String(owned.channel?.title || "YouTube channel");
   const sync = owned.latest_sync ?? null;
   const syncedAt = sync?.synced_at ?? null;
@@ -64,6 +73,10 @@ export default function DashboardPage() {
   const recentRuns = asArray<RecentRun>(learning.recent_runs);
   const angles = asArray<AngleEffectiveness>(learning.angle_effectiveness);
   const winningTitles = asArray<WinningTitle>(learning.winning_titles);
+  // What these two rankings are, in the backend's own words when it sends them.
+  const rankingNote = heuristicRankingNote(learning);
+  // Which saved packages the averages below cover, when the backend says.
+  const scopeNote = runsScopeNote(scorecard, learning);
   const retention = asArray<RetentionPattern>(learning.retention_pattern);
 
   const totalRuns = scorecard.total_runs;
@@ -93,16 +106,30 @@ export default function DashboardPage() {
             caption={
               !isConnected
                 ? "Connect and refresh your channel in Settings."
-                : views28 !== null
-                  ? `Real 28-day channel views from YouTube Analytics, synced ${relativeTime(syncedAt)}.`
-                  : analyticsFailed
-                    ? "YouTube Analytics couldn't be read during the last sync. Refresh on the Channel page."
-                    : syncedAt
-                      ? "YouTube Analytics has no 28-day figure for this channel yet."
-                      : "Not synced yet. Refresh on the Channel page."
+                : reconnect
+                  ? views28 !== null
+                    ? lastSyncCaption("28-day channel views", syncedAt)
+                    : "Google refused the channel's sign-in. Reconnect on the Channel page."
+                  : views28 !== null
+                    ? `Real 28-day channel views from YouTube Analytics, synced ${relativeTime(syncedAt)}.`
+                    : analyticsFailed
+                      ? "YouTube Analytics couldn't be read during the last sync. Refresh on the Channel page."
+                      : syncedAt
+                        ? "YouTube Analytics has no 28-day figure for this channel yet."
+                        : "Not synced yet. Refresh on the Channel page."
             }
-            tone={views28 !== null ? "info" : "neutral"}
-            toneLabel={!isConnected ? "Not connected" : views28 !== null ? "YouTube data" : "Unavailable"}
+            tone={reconnect ? "warn" : views28 !== null ? "info" : "neutral"}
+            toneLabel={
+              !isConnected
+                ? "Not connected"
+                : reconnect
+                  ? views28 !== null
+                    ? "Last sync"
+                    : "Reconnect needed"
+                  : views28 !== null
+                    ? "YouTube data"
+                    : "Unavailable"
+            }
           />
           <StatCard
             label="Estimated watch time"
@@ -110,15 +137,19 @@ export default function DashboardPage() {
             value={watchSource === "none" ? UNAVAILABLE : formatMinutes(watchMinutes)}
             caption={
               watchSource === "channel"
-                ? `Total estimated watch time from the 28-day sync, ${relativeTime(syncedAt)}.`
+                ? reconnect
+                  ? lastSyncCaption("Total estimated watch time", syncedAt)
+                  : `Total estimated watch time from the 28-day sync, ${relativeTime(syncedAt)}.`
                 : watchSource === "linked"
                   ? linkedWatchCaption(owned)
                   : "Unavailable until a YouTube Analytics sync succeeds."
             }
-            tone={watchSource === "none" ? "neutral" : "info"}
+            tone={watchSource === "channel" && reconnect ? "warn" : watchSource === "none" ? "neutral" : "info"}
             toneLabel={
               watchSource === "channel"
-                ? "YouTube data"
+                ? reconnect
+                  ? "Last sync"
+                  : "YouTube data"
                 : watchSource === "linked"
                   ? "Linked videos"
                   : isConnected
@@ -129,6 +160,7 @@ export default function DashboardPage() {
           <StatCard
             label="Avg opportunity score"
             icon={Target}
+            iconTone="neutral"
             value={opportunityText(scorecard.avg_opportunity_score)}
             footer={
               <div className="space-y-2">
@@ -143,20 +175,27 @@ export default function DashboardPage() {
             toneLabel="Heuristic"
           />
           <StatCard
-            label="Avg title quality"
+            label="Avg title wording score"
             icon={Type}
-            value={titleScoreText(scorecard.avg_title_score)}
+            iconTone="neutral"
+            value={titleScoreText(scorecard.avg_title_wording_score ?? scorecard.avg_title_score)}
             footer={
               titleDelta !== null ? (
                 <Delta value={titleDelta} unit="points" label="vs previous window" />
               ) : undefined
             }
-            caption="Local title-quality heuristic, not measured CTR."
+            caption="Average of a wording heuristic. It measures nothing about clicks, search demand or views."
             tone="warn"
             toneLabel="Heuristic"
           />
         </section>
       )}
+
+      {scopeNote && !summary.isPending && !failed ? (
+        <p className="text-xs leading-relaxed text-muted-foreground" data-testid="runs-scope-note">
+          {scopeNote}
+        </p>
+      ) : null}
 
       {/*
         Three rows of cards on one 1.25rem spacing scale. Up to 2xl a 3:2 split;
@@ -170,6 +209,7 @@ export default function DashboardPage() {
           owned={owned}
           channelTitle={channelTitle}
           isConnected={isConnected}
+          reconnectRequired={reconnect}
           syncedAt={syncedAt}
           isPending={summary.isPending}
           isError={failed}
@@ -180,15 +220,15 @@ export default function DashboardPage() {
         <Panel
           className="lg:col-span-3 2xl:col-span-1"
           icon={BarChart3}
-          title="Title quality by content angle"
+          title="Title wording score by content angle"
           aside={<EvidenceChip tone="warn">Local heuristic</EvidenceChip>}
         >
           {summary.isPending ? (
             <CardSkeleton rows={3} />
           ) : failed ? (
-            <UnavailableNote>Title quality by angle is unavailable right now.</UnavailableNote>
+            <UnavailableNote>The title wording score by angle is unavailable right now.</UnavailableNote>
           ) : (
-            <AngleChart data={angles} />
+            <AngleChart data={angles} note={rankingNote} />
           )}
         </Panel>
         {/* Stacked beside the chart up to 2xl; side by side across two columns from 2xl. */}
@@ -215,6 +255,7 @@ export default function DashboardPage() {
         <TopTitles
           className="lg:col-span-2 2xl:col-span-1"
           titles={winningTitles}
+          rankingNote={rankingNote}
           scoreTrend={
             typeof scorecard.score_trend === "string" && scorecard.score_trend
               ? scorecard.score_trend

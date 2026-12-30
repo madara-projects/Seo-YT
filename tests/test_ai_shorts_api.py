@@ -95,9 +95,9 @@ def _greedy_planner(statuses: list[str]):
 
 
 def _greedy_writer(statuses: list[str]):
-    """A package stage that wants four Gemini calls, then records its run as the real one does."""
+    """A package stage that wants five Gemini calls, then records its run as the real one does."""
     def generate(script, research, context=None):
-        for _ in range(4):
+        for _ in range(5):
             _, trace = gemini_client.generate_with_diagnostics("write the package")
             statuses.append(str(trace["status"]))
         run_id = research["history_store"].record_analysis_run(
@@ -175,8 +175,11 @@ class GenerateTests(AiShortsTestCase):
         self.assertTrue(package["title_thumbnail_packages"])
         self.assertIn(package["generation_quality"]["verdict"], {"GREEN", "YELLOW", "RED"})
         self.assertEqual(package["generation_source"], "fallback")
-        # The Shorts path: #shorts first, the quote preserved, no YouTube evidence pretended.
-        self.assertEqual(package["hashtags"][0], "#shorts")
+        # The Shorts path: #shorts last (YouTube shows the first three hashtags by the title, so the
+        # ones that name the video lead), the quote preserved, no YouTube evidence pretended.
+        self.assertEqual(package["hashtags"][-1], "#shorts")
+        self.assertEqual(package["hashtags"].count("#shorts"), 1)
+        self.assertEqual(package["tags"][-2:], ["yt", "shorts"])
         self.assertIn("#shorts", package["description"])
         self.assertEqual(package["youtube_results"], [])
         self.assertEqual(package["opportunity_gap_analysis"]["opportunity_score"]["label"], "UNMEASURED")
@@ -437,7 +440,7 @@ class ReadAndDeleteTests(AiShortsTestCase):
 class GeminiBudgetTests(AiShortsTestCase):
     @patch("win_engine.llm.gemini_client.time.sleep")
     @patch("win_engine.llm.gemini_client.httpx.post")
-    def test_planner_gets_three_writer_three_and_request_at_most_six(self, post, _sleep):
+    def test_planner_gets_three_the_package_four_and_the_request_at_most_seven(self, post, _sleep):
         post.return_value = _gemini_reply()
         self.gemini_off.stop()
         planner_statuses: list[str] = []
@@ -449,7 +452,8 @@ class GeminiBudgetTests(AiShortsTestCase):
 
         self.assertEqual(post.call_count, ai_shorts.MAX_GEMINI_CALLS)
         self.assertEqual(planner_statuses, ["gemini_success", "gemini_success", "gemini_success", "gemini_budget_exhausted"])
-        self.assertEqual(writer_statuses, ["gemini_success"] * 3 + ["gemini_budget_exhausted"])
+        # The package stage's fourth call is the model review of the final copy; a fifth is refused.
+        self.assertEqual(writer_statuses, ["gemini_success"] * 4 + ["gemini_budget_exhausted"])
         self.assertEqual(body["generation_source"], "gemini")
         self.assertEqual(body["package"]["source_page"], "ai_shorts")
         self.assertEqual(self.store.history_run(body["analysis_run_id"])["package"]["ai_shorts"]["plan_id"], body["id"])

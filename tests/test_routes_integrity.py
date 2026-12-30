@@ -126,7 +126,8 @@ class RouteTests(unittest.TestCase):
         # The channel connection is stored in the database, so its state is unknown, not "disconnected".
         self.assertEqual(
             body["youtube_oauth"],
-            {"configured": None, "connected": None, "channel_title": None, "last_synced_at": None},
+            {"configured": None, "connected": None, "reconnect_required": None, "auth_failed_at": None,
+             "channel_title": None, "last_synced_at": None},
         )
 
     def test_settings_status_survives_a_backup_pruned_while_it_looks(self):

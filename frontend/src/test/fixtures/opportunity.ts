@@ -25,10 +25,15 @@ export const BREAKDOWN = {
   research_results: 12,
 };
 
+// history_store.MEASURE_REASONS["window_total_views"]; also the last caveat.
+const SHORTS_MEASURE_REASON =
+  "Shorts are compared on the window's total views. A Short's views mostly arrive soon after it is published, so a window that covers 26 hours and one that covers 47 hold about the same views; dividing by the covered hours would rank a video higher only because its window was shorter. A window is compared only when it is known to cover at least 24 hours.";
+
 const CAVEATS = [
   "This is an association in your own past videos, not causation: topics, timing and packaging also differ between videos.",
   "The Opportunity Score is a local heuristic, not a prediction of views.",
   "Only packages in the same format and language, measured at the same completed window, are compared.",
+  SHORTS_MEASURE_REASON,
 ];
 
 export const INSUFFICIENT_CALIBRATION = {
@@ -36,8 +41,11 @@ export const INSUFFICIENT_CALIBRATION = {
   verdict_label: "Not enough comparable videos yet",
   interpretation: "association_not_causation",
   snapshot_window: "24h",
-  outcome: "views_at_completed_window",
-  outcome_label: "Views at the completed 24h window",
+  comparison_measure: "window_total_views",
+  comparison_measure_label: "total views in the completed window",
+  comparison_measure_reason: SHORTS_MEASURE_REASON,
+  outcome: "total_views_at_completed_window",
+  outcome_label: "Total views in the completed 24h window",
   sample_size: 3,
   compared_sample_size: 0,
   minimum_group_samples: 5,
@@ -47,8 +55,10 @@ export const INSUFFICIENT_CALIBRATION = {
   association_threshold: null,
   groups: [
     {
-      format: "youtube_shorts", language: "english", sample_size: 3, enough_samples: false, median_score: 55,
-      higher_scoring: { sample_size: 1, median_views: 900 }, lower_scoring: { sample_size: 1, median_views: 200 },
+      format: "youtube_shorts", language: "english", sample_size: 3, enough_samples: false,
+      comparison_measure: "window_total_views", comparison_measure_label: "total views in the completed window", median_score: 55,
+      higher_scoring: { sample_size: 1, median_views: 900, median_views_per_covered_day: 620.69, comparison_median: 900 },
+      lower_scoring: { sample_size: 1, median_views: 200, median_views_per_covered_day: 104.35, comparison_median: 200 },
       spearman_rho: null, direction: null,
     },
   ],
@@ -60,7 +70,10 @@ export const INSUFFICIENT_CALIBRATION = {
     "Needs at least 5 published videos with different scores in one format and language group, each linked to its saved package, ownership-verified, and with a completed 24h snapshot. The largest group has 3.",
   caveats: CAVEATS,
   windows: { "24h": 3, "7d": 0, "28d": 0 },
-  excluded: { not_ownership_verified: 1, missing_format_or_language: 0, score_not_measured: 0, no_completed_snapshot: 2 },
+  excluded: {
+    not_ownership_verified: 1, missing_format_or_language: 0, score_not_measured: 0, no_completed_snapshot: 2,
+    coverage_unknown: 0, window_under_24_hours: 0,
+  },
   links_considered: 6,
   breakdown_stored_count: 0,
 };
@@ -70,7 +83,7 @@ export const POSITIVE_CALIBRATION = {
   status: "higher_scores_did_better",
   verdict_label: "Higher scores did better",
   snapshot_window: "7d",
-  outcome_label: "Views at the completed 7d window",
+  outcome_label: "Total views in the completed 7d window",
   sample_size: 10,
   compared_sample_size: 10,
   evidence_level: "moderate_evidence",
@@ -79,8 +92,10 @@ export const POSITIVE_CALIBRATION = {
   association_threshold: 0.653,
   groups: [
     {
-      format: "youtube_shorts", language: "english", sample_size: 10, enough_samples: true, median_score: 52.5,
-      higher_scoring: { sample_size: 5, median_views: 610 }, lower_scoring: { sample_size: 5, median_views: 180 },
+      format: "youtube_shorts", language: "english", sample_size: 10, enough_samples: true,
+      comparison_measure: "window_total_views", comparison_measure_label: "total views in the completed window", median_score: 52.5,
+      higher_scoring: { sample_size: 5, median_views: 610, median_views_per_covered_day: 88.4, comparison_median: 610 },
+      lower_scoring: { sample_size: 5, median_views: 180, median_views_per_covered_day: 26.1, comparison_median: 180 },
       spearman_rho: 0.82, direction: "higher",
     },
   ],

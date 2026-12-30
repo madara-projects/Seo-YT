@@ -28,7 +28,7 @@ class WriterReserveTests(unittest.TestCase):
 
     def test_research_leaves_the_writer_its_reserved_calls(self, generate, _available):
         generate.return_value = json.dumps({"primary_topic": "Samsung Galaxy S25 Ultra review"})
-        with gemini_client.request_budget(max_calls=3):  # exactly the writer's reserve
+        with gemini_client.request_budget(max_calls=4):  # exactly the package stage's reserve
             semantic = analyze_script_semantics(self.SCRIPT)
             refinement = refine_research_semantics(self.SCRIPT, {}, [{"query": "galaxy s25 ultra review"}])
         generate.assert_not_called()
@@ -40,14 +40,14 @@ class WriterReserveTests(unittest.TestCase):
         # The third research call: it spent the writer's reserve when the
         # allowance was configured low.
         generate.return_value = _opportunities("chettinad chicken biryani")
-        with gemini_client.request_budget(max_calls=3):
+        with gemini_client.request_budget(max_calls=4):
             result = discover_search_opportunities(script=TAMIL_RECIPE, semantic={}, youtube_results=RESULTS)
         generate.assert_not_called()
         self.assertEqual((result["status"], result["opportunities"]), ("gemini_writer_reserve", []))
 
     def test_research_calls_run_while_the_allowance_has_room_above_the_reserve(self, generate, _available):
         generate.return_value = json.dumps({"primary_topic": "Samsung Galaxy S25 Ultra review"})
-        with gemini_client.request_budget(max_calls=4):
+        with gemini_client.request_budget(max_calls=5):
             semantic = analyze_script_semantics(self.SCRIPT)
         self.assertEqual(semantic["source"], "gemini")
         self.assertNotIn("fallback_reason", semantic)
@@ -59,7 +59,7 @@ class WriterReserveTests(unittest.TestCase):
             return json.dumps({"primary_topic": ""})
 
         generate.side_effect = unusable
-        with gemini_client.request_budget(max_calls=4):
+        with gemini_client.request_budget(max_calls=5):
             withheld = analyze_script_semantics(self.SCRIPT)
         self.assertEqual(generate.call_count, 1)
         self.assertEqual((withheld["source"], withheld["fallback_reason"]), ("local_fallback", "gemini_writer_reserve"))

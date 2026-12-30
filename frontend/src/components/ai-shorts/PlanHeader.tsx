@@ -20,6 +20,7 @@ import type { EvidenceTone } from "@/components/common/EvidenceChip";
 import { historyDate } from "@/lib/historyFormat";
 import { outputLanguageLabel } from "@/lib/creatorFormat";
 import {
+  AI_SHORTS_MAX_GEMINI_CALLS,
   allPromptsText,
   checkFindings,
   packageFindings,
@@ -270,7 +271,7 @@ export function PlanHeader({
                 size="sm"
                 onClick={onRetry}
                 disabled={retrying}
-                title="Writes this quote again with Gemini (up to 6 Gemini calls)."
+                title={`Writes this quote again with Gemini (up to ${AI_SHORTS_MAX_GEMINI_CALLS} Gemini calls).`}
               >
                 <RefreshCw aria-hidden="true" />
                 {draft ? "Retry with Gemini" : "Write again"}

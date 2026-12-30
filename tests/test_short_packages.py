@@ -104,7 +104,10 @@ class ShortTitleRankingTests(unittest.TestCase):
         with patch("win_engine.generation.quality_refinement.gemini_client.is_available", return_value=False):
             refined, _ = refine_package(_package(ALONE, STOP, WHEN, RAINY), script=SCRIPT, brief=_brief(),
                                         language="english", region="global", evidence=_evidence(), competitors=[])
-        self.assertIn(refined["title"], (STOP, WHEN))
+        # Round 2 follow-up (owner's rule: the exact quote is the title): the writer returned no
+        # whole-quote title, so the quote is added and leads; the quote-led titles follow it.
+        self.assertEqual(refined["title"], QUOTE)
+        self.assertIn(refined["variants"][1], (STOP, WHEN))
         self.assertLess(refined["variants"].index(STOP), refined["variants"].index(ALONE))
         self.assertLess(refined["variants"].index(WHEN), refined["variants"].index(ALONE))
 
@@ -305,7 +308,10 @@ class ShortTitleAlternativeTests(unittest.TestCase):
     refinement request neither asked for alternatives nor kept any of its own.
     """
 
-    KEPT = ["Why you should stop explaining yourself #shorts", "Stop explaining yourself #shorts"]
+    # Round 2 follow-up: the exact quote always leads a quote Short and is added when missing, so the
+    # two titles that passed are the quote and one paraphrase (they were two paraphrases; with the
+    # added quote those made three, and no request for alternatives was due).
+    KEPT = [QUOTE, "Why you should stop explaining yourself #shorts"]
     NEW = ["Tired of explaining yourself to closed minds? 🌃 #shorts",
            "Some people already decided to misunderstand you 🌧️ #shorts"]
     # The whole quote is an allowed title now; a copy cut with "…" is not.
@@ -323,7 +329,9 @@ class ShortTitleAlternativeTests(unittest.TestCase):
 
     def test_the_writer_asks_a_quote_short_for_five_distinct_angles(self):
         prompt = seo_writer._build_user_prompt(SCRIPT, "", "english", "global", "general", creator_brief=_brief())
-        for angle in ("the quote's punchline clause, or the whole quote", "its core line in new words",
+        # The whole quote leads when it fits YouTube's 100 characters; a punchline-only title is one variant at most.
+        for angle in ("is the whole exact quote, word for word", "leads up to 100",
+                      "At most one variant may be the quote's punchline clause", "its core line in new words",
                       "speaking to the viewer", "naming the feeling", "a question the viewer asks themselves",
                       "cuts the quote mid-phrase, ends in '...', stops before the quote's turn, reverses its meaning"):
             self.assertIn(angle, prompt)

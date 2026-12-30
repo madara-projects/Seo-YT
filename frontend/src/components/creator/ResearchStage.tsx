@@ -16,7 +16,7 @@ import { EmptyState, ErrorState, UnavailableNote } from "@/components/common/Sta
 import { VideoThumb } from "@/components/common/VideoThumb";
 import { asArray, asObject, displayValue, formatNumber, UNAVAILABLE } from "@/lib/utils";
 import { shortDate } from "@/lib/historyFormat";
-import { researchEvidence } from "@/lib/researchEvidence";
+import { researchEvidence, researchQueryLabel } from "@/lib/researchEvidence";
 import type { AnalyzeResponse, ResearchStatus } from "@/api/types";
 import type {
   EntitySignal,
@@ -269,7 +269,7 @@ export function ResearchStage({
                 className="inline-flex max-w-full items-center gap-2 rounded-xl border border-border bg-elevated px-3 py-2 text-[0.8125rem]"
               >
                 <span className="shrink-0 rounded-md bg-muted px-1.5 py-0.5 text-[0.65625rem] font-medium uppercase tracking-wide text-muted-foreground">
-                  {displayValue(row.type)}
+                  {researchQueryLabel(row.type)}
                 </span>
                 <span className="min-w-0 break-words text-foreground">{displayValue(row.query)}</span>
               </li>

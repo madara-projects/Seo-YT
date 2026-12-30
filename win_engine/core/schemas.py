@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import re
 from datetime import date, datetime, timezone
 from typing import Any, Dict, List, Literal
 
@@ -8,6 +9,7 @@ from pydantic import BaseModel, ConfigDict, Field, StrictInt, field_validator, m
 
 from win_engine.analysis.text_tokens import unicode_words
 from win_engine.core.regions import REGION_ALIASES
+from win_engine.feedback.settings_store import DESCRIPTION_FOOTER_MAX_LENGTH
 
 # Record ids are SQLite row ids: a positive 64-bit integer. A larger number
 # names no record, and handed to the driver it raised an OverflowError (a 500)
@@ -26,6 +28,38 @@ def _require_words(value: str) -> str:
     if not unicode_words(value, min_length=1):
         raise ValueError("Enter at least one word.")
     return value
+
+
+# The channel a package is for, as the creator names it: empty for the
+# connected channel, else a title, @handle, id or channel address. Longer text
+# is refused (422) rather than cut: a cut name would match no earlier package.
+TARGET_CHANNEL_MAX_LENGTH = 120
+
+
+def _target_channel_field():
+    return Field(
+        default="", max_length=TARGET_CHANNEL_MAX_LENGTH,
+        description="Channel this video is for. Empty means the connected channel; another channel's name "
+                    "keeps the connected channel's history and timing out of the package.",
+    )
+
+
+# What the creator reads when the channel field holds no name at all.
+TARGET_CHANNEL_EMPTY_NAME = (
+    "Type the channel's name or handle after the @, or leave the field empty for the connected channel."
+)
+
+
+def _clean_target_channel(value: str) -> str:
+    # One line of text: a pasted name with a line break or a tab is still the same channel.
+    cleaned = re.sub(r"\s+", " ", value).strip()
+    # "@" or "@ " names no channel. Read as empty it meant the connected
+    # channel, whose history then shaped a package the creator had started to
+    # address to another one. Refused, so they finish the name or clear it.
+    # (The same reading as creator_brief.channel_key: spaces and leading "@" dropped.)
+    if cleaned and not cleaned.replace(" ", "").lstrip("@"):
+        raise ValueError(TARGET_CHANNEL_EMPTY_NAME)
+    return cleaned
 
 
 class _Request(BaseModel):
@@ -55,6 +89,21 @@ class AnalyzeRequest(_Request):
     claim_restrictions: str = Field(default="", max_length=1000)
     creator_intent: str = Field(default="", max_length=500)
     content_constraints: str = Field(default="", max_length=1000)
+    target_channel: str = _target_channel_field()
+    # The creator's own text for the channel package's upload-ready description
+    # (see analysis/channel_package.py). Placed verbatim, never rewritten.
+    description_line: str = Field(default="", max_length=300, description="Who the video is for, one line")
+    description_facts: str = Field(default="", max_length=1500, description="The creator's own checked fact sentences")
+    sources: str = Field(default="", max_length=2000, description="Sources for the facts, one line")
+    credits: str = Field(default="", max_length=2000, description="Licence and credit lines for the end of the description")
+    uploads_per_day: int = Field(default=0, ge=0, le=6, description="Planned uploads a day; 0 = the channel profile's own")
+    title_ideas: str = Field(default="", max_length=600, description="The creator's own title ideas, one per line")
+    tag_ideas: str = Field(default="", max_length=600, description="Tags the creator already checked, separated by commas")
+
+    @field_validator("target_channel")
+    @classmethod
+    def clean_target_channel(cls, value: str) -> str:
+        return _clean_target_channel(value)
 
     @field_validator("region")
     @classmethod
@@ -113,6 +162,9 @@ class AnalyzeResponse(BaseModel):
     learning_engine: Dict[str, Any]
     winning_patterns: Dict[str, Any]
     ctr_prediction: Dict[str, Any]
+    # The same content as ctr_prediction under the name that says what it is:
+    # a wording heuristic for the lead title, never a CTR or views estimate.
+    title_wording_score: Dict[str, Any] = Field(default_factory=dict)
     ab_test_pack: Dict[str, str]
     internal_scorecard: Dict[str, Any]
     historical_comparison: Dict[str, Any]
@@ -121,6 +173,69 @@ class AnalyzeResponse(BaseModel):
     personalization: Dict[str, Any] = Field(default_factory=dict)
     generation_trace: Dict[str, Any] = Field(default_factory=dict)
     retention_assistant: Dict[str, Any] = Field(default_factory=dict)
+    # What matters before upload, as items {"id", "label", "status", "detail",
+    # "source"} (analysis.upload_checklist). Empty on packages saved before it existed.
+    upload_checklist: List[Dict[str, Any]] = Field(default_factory=list)
+
+
+class AnalyzeUploadResponse(AnalyzeResponse):
+    """/analyze's answer: the package plus its upload-ready description.
+
+    Kept off AnalyzeResponse, which the generator also uses for the payload it
+    saves to History: the channel footer is joined on at response time from
+    the current setting and never stored (see feedback.settings_store), so the
+    quality gate and History only ever see the generated description.
+    """
+
+    upload_description: str
+    description_footer: str
+    upload_description_warning: str | None = None
+    # The package shaped for the channel it is for: ranked and styled titles,
+    # the tag list filled up with search suggestions, the description arranged
+    # for pasting, and a posting-time plan (analysis.channel_package). Joined at
+    # response time like the fields above; {} for a channel without a profile.
+    channel_package: Dict[str, Any] = Field(default_factory=dict)
+
+
+# Line breaks as the browser or a paste may send them, all made "\n".
+_FOOTER_LINE_BREAKS = re.compile(r"\r\n?|[\u2028\u2029]")
+# Control characters other than a line break or a tab: invisible in the
+# Settings box, and pasted into YouTube they show as boxes or are refused.
+_FOOTER_CONTROLS = re.compile(r"[\x00-\x08\x0b-\x1f\x7f]")
+
+
+def clean_description_footer(value: str) -> str:
+    """The footer as it is saved and appended: trimmed, "\n" line breaks, no "<" or ">".
+
+    YouTube refuses a description with "<" or ">" ("<3", "->"), so the footer
+    gets the same replacement as the generated description above it.
+    """
+    from win_engine.generation.seo_generator import _youtube_safe
+
+    text = _FOOTER_CONTROLS.sub("", _FOOTER_LINE_BREAKS.sub("\n", value))
+    text = _youtube_safe("\n".join(line.rstrip() for line in text.split("\n")).strip())
+    if len(text) > DESCRIPTION_FOOTER_MAX_LENGTH:
+        raise ValueError(
+            f"Keep the footer to {DESCRIPTION_FOOTER_MAX_LENGTH:,} characters or fewer; this one has {len(text):,}."
+        )
+    return text
+
+
+class DescriptionFooterRequest(_Request):
+    """The channel-wide description footer; an empty one clears it.
+
+    The footer is required and unknown fields are refused: with a misspelled
+    field ({"text": ...}) a default would quietly clear the music credit.
+    """
+
+    model_config = ConfigDict(str_strip_whitespace=True, extra="forbid")
+
+    footer: str = Field(..., description="Closing lines added to every copied description; empty clears it")
+
+    @field_validator("footer")
+    @classmethod
+    def clean_footer(cls, value: str) -> str:
+        return clean_description_footer(value)
 
 
 class DeleteHistoryRunsRequest(_Request):
@@ -285,6 +400,23 @@ class UpdateIdeaRequest(_Request):
 
 class GenerateIdeaRequest(_Request):
     script: str = Field(default="", max_length=12000)
+    target_channel: str = _target_channel_field()
+
+    @field_validator("target_channel")
+    @classmethod
+    def clean_target_channel(cls, value: str) -> str:
+        return _clean_target_channel(value)
+
+
+class GenerateFromDemandRequest(_Request):
+    """Optional body of a demand snapshot's "generate": only which channel the package is for."""
+
+    target_channel: str = _target_channel_field()
+
+    @field_validator("target_channel")
+    @classmethod
+    def clean_target_channel(cls, value: str) -> str:
+        return _clean_target_channel(value)
 
 
 class AiShortsGenerateRequest(_Request):
@@ -302,6 +434,12 @@ class AiShortsGenerateRequest(_Request):
     parts: StrictInt = Field(default=2, ge=1, le=3, description="Eight-second Google Flow parts (1 to 3)")
     mood_hint: str = Field(default="", max_length=200, description="Optional feeling or scene direction for the planner")
     region: str = Field(default="global", max_length=40, description="Target region (global, india, us, etc.)")
+    target_channel: str = _target_channel_field()
+
+    @field_validator("target_channel")
+    @classmethod
+    def clean_target_channel(cls, value: str) -> str:
+        return _clean_target_channel(value)
 
     @field_validator("region")
     @classmethod

@@ -8,8 +8,9 @@ import { EvidenceChip } from "@/components/common/EvidenceChip";
 import { Meter } from "@/components/common/Meter";
 import { cn, UNAVAILABLE } from "@/lib/utils";
 import { initialOf, toFiniteNumber } from "@/lib/format";
-import { roundOpportunity, roundTitleScore } from "@/lib/dashboardFormat";
+import { roundOpportunity, roundTitleScore, wordingScore } from "@/lib/dashboardFormat";
 import { historyDate, runTitle } from "@/lib/historyFormat";
+import { runChannelChip } from "@/lib/targetChannel";
 import { RunOpportunityInputs } from "./HistoryOpportunityBreakdown";
 import type { HistoryRun } from "@/api/historyTypes";
 
@@ -69,6 +70,7 @@ export function HistoryRow({
   // the badge leads back to the AI Shorts page.
   const aiShorts = run.source_page === "ai_shorts" || Boolean(run.ai_shorts);
   const planId = toFiniteNumber(run.ai_shorts?.plan_id);
+  const channel = runChannelChip(run);
 
   return (
     <article
@@ -119,6 +121,12 @@ export function HistoryRow({
               <EvidenceChip tone="neutral">Selection unknown</EvidenceChip>
             )}
             {isLinked ? <EvidenceChip tone="ok">YouTube linked</EvidenceChip> : null}
+            {/* Which channel the package was written for, when the list says so. */}
+            {channel ? (
+              <span title={channel.title} data-testid="history-row-channel" data-other={channel.other ? "true" : "false"}>
+                <EvidenceChip tone={channel.other ? "info" : "neutral"}>{channel.label}</EvidenceChip>
+              </span>
+            ) : null}
             {aiShorts ? (
               planId !== null && planId > 0 ? (
                 <Link
@@ -158,7 +166,7 @@ export function HistoryRow({
             <ChevronDown className={cn("size-3 transition-transform", showInputs && "rotate-180")} aria-hidden="true" />
           </button>
         </div>
-        <Score label="Title quality" value={roundTitleScore(run.title_score)} suffix="/10" max={10} />
+        <Score label="Title wording" value={roundTitleScore(wordingScore(run))} suffix="/10" max={10} />
       </div>
 
       <div className="flex shrink-0 flex-wrap gap-1.5 pl-[4.35rem] lg:justify-end lg:pl-0">

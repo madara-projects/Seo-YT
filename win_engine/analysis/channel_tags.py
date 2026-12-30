@@ -1,0 +1,445 @@
+"""Fill a Short's approved tag list up to the channel's target.
+
+The final tag list is accurate but can be very short. This module asks
+YouTube's own search suggestions what viewers type about the same subject and
+adds the phrases that are about the video's subject. Places still empty are
+filled with the channel's standing tags, up to its minimum. It never drops an
+approved tag to make room for a new one, and the channel's fixed tags always
+come last.
+"""
+
+from __future__ import annotations
+
+import logging
+import re
+from collections import Counter
+from typing import Any, Callable, Iterable
+
+from win_engine.analysis.text_tokens import normalize_unicode
+from win_engine.ingestion.search_suggest import normalize_phrase
+
+logger = logging.getLogger(__name__)
+
+DEFAULT_MIN = 8
+DEFAULT_MAX = 11
+MAX_SEEDS = 8
+MAX_TAG_LENGTH = 60
+# YouTube allows 500 characters and counts two more for every tag with a space.
+MAX_TOTAL_LENGTH = 470
+# After this many failed lookups in a row the default client is not asked again:
+# each one can wait for the full timeout.
+_GIVE_UP_AFTER = 3
+
+_STOP_WORDS = frozenset(
+    """
+    a about after again all also am an and any are as at be because been before being but by can could did do
+    does doing dont down for from get gets got had has have having he her here hers him his how i if in into
+    is isnt it its just me more most my no nor not of off on once only or our out over own really she should so
+    some still such than that thats the their them then there these they this those through to too under until up
+    us very was we were what when where which while who whom why will with would you your youre yours
+    """.split()
+)
+
+# Words on one line mean the same thing to a searcher.
+_SYNONYMS = {
+    word: group[0]
+    for group in (
+        ("mom", "moms", "mother", "mothers", "mum", "mums"),
+        ("baby", "babies", "pup", "pups"),
+    )
+    for word in group
+}
+
+
+def _bare(word: str) -> str:
+    return word.replace("’", "'").removesuffix("'s").replace("'", "")
+
+
+def _singular(word: str) -> str:
+    """One word without its possessive or plural "s". Only for finding repeats: "woods" is not "wood"."""
+
+    word = _bare(word)
+    if len(word) > 4 and word.endswith("ies"):
+        return word[:-3] + "y"
+    if len(word) > 3 and word.endswith("s") and not word.endswith(("ss", "us", "is")):
+        return word[:-1]
+    return word
+
+
+def _normal_word(word: str) -> str:
+    """One word as it is compared with the video's text: as written, synonyms joined."""
+
+    word = _bare(word)
+    return _SYNONYMS.get(word, word)
+
+
+# Words viewers add to any search. They need no support in the script.
+_GENERIC_WORDS = frozenset(
+    _normal_word(word)
+    for word in (
+        "facts quotes video videos short shorts status english explained animal animals cute sad story"
+    ).split()
+)
+
+# Words too common to show that a suggestion and the video share a subject.
+_COMMON_WORDS = frozenset(map(_singular, _GENERIC_WORDS)) | frozenset(
+    _singular(word)
+    for word in (
+        "year month week day night today time moment first last second next one two three new old best good great bad "
+        "big little small thing way people person man woman life world lot kind part youtube viral trending"
+    ).split()
+)
+# Not a subject at all: "stop running" and "year ago" have one word that says something, not two.
+_FILLER_WORDS = frozenset("stop start keep let make take know think say see look want need ago ever never always every".split())
+
+# Where an added tag came from when no search returned it.
+STANDING_SEED = "channel standing tag"
+
+# Things a Short made from a script is not, so a tag must not promise them.
+_BLOCKED_WORDS = frozenset(
+    _singular(word)
+    for word in (
+        "song songs movie movies lyrics download downloads full episode episodes book books game games "
+        "trailer trailers cartoon cartoons series season seasons part parts"
+    ).split()
+)
+
+# At either end of a search these ask for another kind of thing ("wood frog video", "four friends story").
+_FORMAT_WORDS = frozenset(
+    """
+    video videos story stories movie movies song songs lyrics image images photo photos drawing drawings download
+    meaning cartoon cartoons game games trailer trailers episode episodes full live news
+    """.split()
+)
+_LANGUAGE_WORDS = frozenset("hindi tamil telugu malayalam kannada urdu marathi bengali".split())
+
+# "moving on" and "letting go" lose their meaning without the small word.
+_PHRASAL_RE = re.compile(
+    r"\b((?:\w{2,}ing|let|move|give|hold|grow|break|wake|walk|show|come) (?:on|go|up|out|off|away|back|down|apart))\b"
+)
+
+_YEAR_RE = re.compile(r"(?<!\d)(?:19|20)\d{2}(?!\d)")
+_CLAUSE_RE = re.compile(r"[.!?,;:|()\[\]\n\r\"“”…–—]+|\s-\s")
+
+
+def _content_words(text: Any) -> list[tuple[str, str]]:
+    """(word as written, word as compared) for each word that carries meaning."""
+
+    pairs: list[tuple[str, str]] = []
+    for word in normalize_phrase(text).split():
+        bare = word.replace("'", "")
+        if word in _STOP_WORDS or bare in _STOP_WORDS:
+            continue
+        # Short words count too: "tv", "4k" or "ex" can change what a search is about.
+        if bare:
+            pairs.append((word, _normal_word(word)))
+    return pairs
+
+
+def _clean_tag(value: Any) -> str:
+    """Lower case, single spaces, and none of the characters a tag may not hold."""
+
+    if not isinstance(value, str):
+        return ""
+    text = normalize_unicode(value).lower().replace("’", "'").replace("‘", "'")
+    text = re.sub(r"[#\"“”„«»`<>]", "", text).replace(",", " ")
+    return " ".join(word for word in (part.strip("'") for part in text.split()) if word)
+
+
+def _clean_list(values: Any) -> list[str]:
+    if isinstance(values, str):
+        values = [values]
+    if not isinstance(values, (list, tuple)):
+        return []
+    return list(dict.fromkeys(tag for tag in map(_clean_tag, values) if tag))
+
+
+def _count(value: Any, default: int) -> int:
+    try:
+        return max(0, int(value))
+    except (TypeError, ValueError):
+        return default
+
+
+def _source_phrases(sources: Iterable[str], size: int) -> list[str]:
+    """Phrases of ``size`` meaningful words from the tags and the angle, the most repeated first."""
+
+    written: dict[tuple[str, ...], str] = {}
+    counts: Counter[tuple[str, ...]] = Counter()
+
+    def count(key: tuple[str, ...], phrase: str) -> None:
+        counts[key] += 1
+        written.setdefault(key, phrase)
+
+    for text in sources:
+        for clause in _CLAUSE_RE.split(text):
+            clause = normalize_phrase(clause)
+            if size == 2:
+                for phrase in _PHRASAL_RE.findall(clause):
+                    count(tuple(phrase.split()), phrase)
+            # Cut there, or "moving on is quieter" would also give "moving quieter".
+            for part in _PHRASAL_RE.sub("|", clause).split("|"):
+                pairs = _content_words(part)
+                for start in range(len(pairs) - size + 1):
+                    window = pairs[start : start + size]
+                    count(tuple(_singular(word) for word, _ in window), " ".join(word for word, _ in window))
+    # sorted() is stable, so equally frequent phrases keep the order they were written in.
+    return [written[key] for key in sorted(written, key=lambda key: -counts[key])]
+
+
+def _seed_phrases(topic: list[str], angle: str, extras: list[str]) -> list[str]:
+    """Up to MAX_SEEDS searches: a few of every kind, the most specific (longest) first.
+
+    Only the approved tags and the angle are searched. Phrases of the script
+    and titles ("the first", "a year ago") brought back tags about nothing.
+    """
+
+    pairs = _source_phrases([*topic, angle], 2)
+    triples = _source_phrases([*topic, angle], 3)
+    # Only short phrases: "moving on quotes" is searched, "moving on from an ex quotes" is not.
+    short_topic = [tag for tag in topic if len(tag.split()) <= 3]
+    bases = [
+        phrase
+        for rank in range(max(len(short_topic), len(pairs)))
+        for phrase in (pairs[rank : rank + 1] + short_topic[rank : rank + 1])
+    ]
+    combined = [
+        f"{base} {extra}"
+        for base in bases
+        for extra in extras
+        if _singular(extra) not in {_singular(word) for word in base.split()}
+    ]
+
+    # Without a quota, long phrases would use every search, and those often
+    # return nothing; the short ones ("sea otter") are where most tags come from.
+    groups = [(topic, 3), (pairs, 2), (combined, 2), (triples, 1)]
+    chosen = [phrase for group, quota in groups for phrase in group[:quota]]
+    rest = [group[quota:] for group, quota in groups]
+    for rank in range(max(map(len, rest))):
+        chosen.extend(group[rank] for group in rest if rank < len(group))
+    unique = list(dict.fromkeys(phrase for phrase in map(normalize_phrase, chosen) if phrase))[:MAX_SEEDS]
+    return sorted(unique, key=lambda phrase: -len(_content_words(phrase)))
+
+
+def _subject_words(text: str) -> set[str]:
+    return {
+        normal
+        for word, normal in _content_words(text)
+        if len(word.replace("'", "")) > 2 and normal not in _FILLER_WORDS
+    }
+
+
+def _same_words_key(tag: str) -> frozenset[str]:
+    """Tags with equal keys are one search in other words ("moving on from an ex", "moving on from your ex").
+
+    Synonyms stay apart here: "sea otter mom" and "sea otter mother" are two searches.
+    """
+
+    words = frozenset(_singular(word) for word, _ in _content_words(tag))
+    return words or frozenset([tag])
+
+
+def _is_broken_cut(suggestion: str, topic: list[str]) -> bool:
+    """Whether a suggestion only shortens an approved tag and loses what it is about.
+
+    "group chat" keeps the end of "old group chat", the word that names the
+    thing. "old group" and "frog winter" (of "wood frog winter survival") do not.
+    """
+
+    words = [_singular(word) for word, _ in _content_words(suggestion)]
+    broken = False
+    for tag in topic:
+        whole = [_singular(word) for word, _ in _content_words(tag)]
+        if words and set(words) < set(whole):
+            if whole[-len(words) :] == words:
+                return False
+            broken = True
+    return broken
+
+
+def _is_about_video(suggestion: str, vocabulary: set[str], topic: list[str], angle: str, language: str) -> bool:
+    """Whether the video's text covers every word, and at least two of them are its subject.
+
+    The subject is what the approved tags and the angle say.
+    """
+
+    spoken = normalize_phrase(suggestion).split()
+    if not spoken or "@" in suggestion or _YEAR_RE.search(suggestion):
+        return False
+    if any(_singular(word) in _BLOCKED_WORDS for word in spoken):
+        return False
+    subject_texts = [*topic, angle]
+    own_words = {word for text in subject_texts for word in normalize_phrase(text).split()}
+    foreign = (_FORMAT_WORDS | _LANGUAGE_WORDS) - own_words - {language}
+    if spoken[0] in foreign or spoken[-1] in foreign:
+        return False
+    words = {normal for _, normal in _content_words(suggestion)}
+    if not words <= vocabulary | _GENERIC_WORDS | ({language} & _LANGUAGE_WORDS):
+        return False
+    shared = _subject_words(suggestion) & {word for text in subject_texts for word in _subject_words(text)}
+    if len(shared) < 2 or {_singular(word) for word in shared} <= _COMMON_WORDS:
+        return False
+    return not _is_broken_cut(suggestion, topic)
+
+
+def _default_suggest(
+    region: str, language: str, failures: list[str], turned_off: list[str] | None = None
+) -> Callable[[str], list[str]]:
+    """The app's own suggestion client, one phrase at a time. It never raises.
+
+    A lookup that could not be answered is added to ``failures``, so the
+    creator is not told that YouTube had nothing to suggest. A lookup that was
+    not made because suggestions are turned off in the settings is added to
+    ``turned_off`` instead: waiting and running it again would not help.
+    """
+
+    in_a_row = 0
+
+    def suggest(seed: str) -> list[str]:
+        nonlocal in_a_row
+        if in_a_row < _GIVE_UP_AFTER:
+            try:
+                from win_engine.ingestion.search_suggest import configured_client
+
+                result = configured_client(max_queries=1).fetch([seed], language=language, region=region)
+                if result.get("status") == "ok":
+                    in_a_row = 0
+                    return [phrase for phrases in result["suggestions"].values() for phrase in phrases]
+                if result.get("status") == "disabled" and turned_off is not None:
+                    turned_off.append(seed)
+                    return []
+            except Exception as exc:
+                logger.warning("Search suggestions for the channel's tags are unavailable: %s", type(exc).__name__)
+            in_a_row += 1
+        failures.append(seed)
+        return []
+
+    return suggest
+
+
+def _total_length(tags: list[str]) -> int:
+    return len(",".join(tags))
+
+
+def _plural(count: int, noun: str) -> str:
+    return f"{count} {noun}" if count == 1 else f"{count} {noun}s"
+
+
+def top_up_tags(
+    tags: list[str],
+    *,
+    script: str,
+    angle: str = "",
+    titles: list[str] = (),
+    profile: dict,
+    suggest: Callable[[str], list[str]] | None = None,
+    region: str = "",
+    language: str = "english",
+) -> dict:
+    """Fill an approved tag list up to the channel's target with real YouTube search suggestions about this video.
+
+    Returns ``tags`` (topic tags, then the fixed tags), ``added`` (``tag`` and
+    the ``seed`` search that returned it), ``removed`` (``tag`` and
+    ``reason``) and ``notes`` for the creator. A standing tag has
+    STANDING_SEED as its seed. It never raises for a failed lookup.
+    """
+
+    settings = (profile or {}).get("tags") or {}
+    minimum = _count(settings.get("min"), DEFAULT_MIN)
+    maximum = _count(settings.get("max"), DEFAULT_MAX)
+    fixed = _clean_list(settings.get("fixed_last"))
+    extras = _clean_list(settings.get("seed_extra"))
+    standing = _clean_list(settings.get("standing"))
+
+    removed: list[dict[str, str]] = []
+    notes: list[str] = []
+    topic: list[str] = []
+    for value in tags or []:
+        tag = _clean_tag(value)
+        if not tag or tag in fixed:
+            continue
+        if tag in topic:
+            removed.append({"tag": tag, "reason": "duplicate"})
+        elif len(tag) > MAX_TAG_LENGTH:
+            removed.append({"tag": tag, "reason": f"longer than {MAX_TAG_LENGTH} characters"})
+        else:
+            topic.append(tag)
+
+    title_list = [titles] if isinstance(titles, str) else list(titles or [])
+    angle = str(angle or "")
+    texts = [str(text) for text in [script, *title_list, angle, *topic] if text]
+    vocabulary = {normal for text in texts for _, normal in _content_words(text)}
+    spoken_language = str(language or "").strip().casefold()
+
+    failures: list[str] = []
+    turned_off: list[str] = []
+    ask = suggest or _default_suggest(region, language, failures, turned_off)
+    added: list[dict[str, str]] = []
+    asked = 0
+    taken = {_same_words_key(tag) for tag in [*topic, *fixed]}
+
+    def add(tag: str, seed: str) -> None:
+        if tag and len(tag) <= MAX_TAG_LENGTH and _same_words_key(tag) not in taken:
+            taken.add(_same_words_key(tag))
+            added.append({"tag": tag, "seed": seed})
+
+    seeds = _seed_phrases(topic, angle, extras)
+    for seed in seeds:
+        # Turned off in the settings: the next search would get the same answer.
+        if len(topic) + len(added) >= maximum or turned_off:
+            break
+        asked += 1
+        try:
+            found = list(ask(seed) or [])
+        except Exception as exc:
+            logger.warning("Search suggestions for the channel's tags failed: %s", type(exc).__name__)
+            failures.append(seed)
+            continue
+        for suggestion in found:
+            if len(topic) + len(added) >= maximum:
+                break
+            if isinstance(suggestion, str) and _is_about_video(suggestion, vocabulary, topic, angle, spoken_language):
+                add(_clean_tag(suggestion), seed)
+
+    for tag in standing:
+        if len(topic) + len(added) >= min(minimum, maximum):
+            break
+        add(tag, STANDING_SEED)
+
+    # Too long: the newest additions go first, then the last approved tags, never the fixed ones.
+    over_budget = 0
+    while (added or topic) and _total_length([*topic, *(row["tag"] for row in added), *fixed]) > MAX_TOTAL_LENGTH:
+        dropped = added.pop()["tag"] if added else topic.pop()
+        removed.append({"tag": dropped, "reason": f"over the {MAX_TOTAL_LENGTH}-character limit for all tags"})
+        over_budget += 1
+
+    filled = sum(row["seed"] == STANDING_SEED for row in added)
+    if len(added) > filled:
+        notes.append(f"Added {_plural(len(added) - filled, 'tag')} from YouTube's search suggestions about this video.")
+    if filled:
+        notes.append(f"Filled {_plural(filled, 'place')} with this channel's standing tags.")
+    if over_budget:
+        notes.append(f"Left out {_plural(over_budget, 'tag')} to stay inside YouTube's length limit for tags.")
+    if turned_off:
+        notes.append("YouTube was not asked for more tags: search suggestions are turned off in this app's settings.")
+    elif failures:
+        notes.append(f"YouTube's search suggestions could not be read for {len(failures)} of {asked} searches.")
+    total = len(topic) + len(added)
+    if total < minimum:
+        # Each ending says what happened; "YouTube suggested nothing" is only said when it was asked and answered.
+        found_note = f"Only {_plural(total, 'topic tag')} found; this channel aims for at least {minimum}"
+        if over_budget or turned_off:
+            notes.append(f"{found_note}.")
+        elif not seeds:
+            notes.append(f"{found_note}. YouTube was not asked: there is no topic tag and no angle to search with.")
+        elif not asked:  # the list was full before the first search
+            notes.append(f"{found_note}.")
+        elif len(failures) >= asked:
+            notes.append(f"{found_note}. Run it again when YouTube's suggestions are available.")
+        elif failures:
+            notes.append(f"{found_note}. The searches that worked suggested nothing else about this video; "
+                         "run it again when YouTube's suggestions are available.")
+        else:
+            notes.append(f"{found_note}. YouTube suggested nothing else about this video.")
+
+    return {"tags": [*topic, *(row["tag"] for row in added), *fixed], "added": added, "removed": removed, "notes": notes}

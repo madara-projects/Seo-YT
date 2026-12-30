@@ -19,7 +19,7 @@ class Settings(BaseSettings):
     """Application configuration loaded from environment variables."""
 
     app_name: str = "YouTube Win-Engine"
-    app_version: str = "0.13.0"
+    app_version: str = "0.14.0"
     # Fails closed: only an explicit "development" opens the admin endpoints
     # without a token.
     app_environment: str = "production"
@@ -61,6 +61,10 @@ class Settings(BaseSettings):
     # requests raises ValueError, not a network error, for a timeout of 0 or less.
     request_timeout_seconds: int = Field(default=10, ge=1)
     database_path: str = "runtime/data/win_engine.db"
+    # A verified backup of the database is written this often (in hours) to the
+    # backups folder beside it; 0 turns scheduled backups off. Backups taken
+    # before a migration happen either way and are kept apart.
+    backup_interval_hours: float = Field(default=24.0, ge=0, le=720)
     creator_timezone: str = "Asia/Kolkata"
 
     youtube_oauth_client_id: str | None = None
@@ -83,12 +87,29 @@ class Settings(BaseSettings):
     # that model at once instead of holding the request thread for minutes.
     gemini_max_retry_wait_seconds: float = Field(default=20.0, ge=1.0, le=60.0)
     # Reasoning tokens on thinking models count against maxOutputTokens, so the
-    # ceiling leaves room above what a caller sizes for the JSON alone.
-    gemini_output_token_ceiling: int = Field(default=8192, ge=1024, le=32768)
+    # ceiling leaves room above what a caller sizes for the JSON alone: a call
+    # at thinking level "high" is given 8192 tokens of room for thinking on top
+    # of its answer. It is a cap, not a spend; current models allow 64K.
+    gemini_output_token_ceiling: int = Field(default=16384, ge=1024, le=65536)
     # Thinking tokens per call (thinkingConfig.thinkingBudget), added on top of
     # the caller's output budget. -1 sends none (the model's own default);
-    # 0 turns thinking off where the model allows it.
+    # 0 turns thinking off where the model allows it. A call that names a
+    # thinking level (the review below) sends that level and not this budget:
+    # Gemini refuses a request that carries both.
     gemini_thinking_budget: int = Field(default=1024, ge=-1, le=32768)
+    # The one model review of the final copy (llm.fidelity_judge). Empty model:
+    # the writer's model above. A dearer model here raises the cost of every
+    # package, so it is the owner's choice (docs/GATE_V3_PLAN.md section 8.5).
+    gemini_review_model: str = ""
+    # thinkingConfig.thinkingLevel for that review: minimal, low, medium, high
+    # or xhigh. A level the model does not offer becomes the nearest one it
+    # does. Empty: the thinking budget above, as for every other call.
+    # "minimal" is gemini-3.5-flash-lite's own default level and the setting
+    # measured on 24 Dec 2026 (tests/fixtures/fidelity_eval_cases.json, the
+    # held-out half): no wrong copy passed at "minimal" or at "high", and
+    # "high" refused the same three honest lines of 73 while taking twice as
+    # long and about four times the output tokens.
+    gemini_review_thinking_level: Literal["", "minimal", "low", "medium", "high", "xhigh"] = "minimal"
     # Consecutive transient failures that pause one kind of Gemini call, and for how long.
     gemini_cooldown_failure_threshold: int = Field(default=2, ge=1, le=5)
     gemini_cooldown_seconds: float = Field(default=60.0, ge=5.0, le=900.0)
@@ -96,18 +117,20 @@ class Settings(BaseSettings):
     # normally makes at most seven logical calls.
     gemini_request_max_calls: int = Field(default=12, ge=1, le=50)
     gemini_request_deadline_seconds: float = Field(default=300.0, ge=30.0, le=1800.0)
-    # Calls of that allowance kept for the package writer. Research (semantic
-    # analysis, its repair, search opportunities and refinement) runs first on
-    # the same allowance and makes no Gemini call once only this many are left,
-    # so it cannot starve the writer into the local fallback. An allowance no
-    # larger than this leaves research none.
-    gemini_writer_reserved_calls: int = Field(default=3, ge=0, le=10)
+    # Calls of that allowance kept for the package stage: the writer, its one
+    # repair, the one refinement and the one model review of the final copy
+    # (llm.fidelity_judge). Research (semantic analysis, its repair, search
+    # opportunities and refinement) runs first on the same allowance and makes
+    # no Gemini call once only this many are left, so it cannot starve the
+    # writer into the local fallback or the review into "not verified". An
+    # allowance no larger than this leaves research none.
+    gemini_writer_reserved_calls: int = Field(default=4, ge=0, le=10)
 
     # YouTube search suggestions: the demand signal (what viewers actually
     # type). Unofficial endpoint; bounded, cached, and fail-soft.
     search_suggest_enabled: bool = True
     search_suggest_timeout_seconds: float = Field(default=3.0, ge=0.5, le=15.0)
-    search_suggest_max_queries: int = Field(default=6, ge=0, le=12)
+    search_suggest_max_queries: int = Field(default=8, ge=0, le=12)
     # The AI Shorts tag check asks the same suggestion endpoint about the
     # planner's search themes, the language niche and the quote's own subjects.
     # Its own limit, separate from research's above: 0 turns the AI Shorts check
@@ -143,6 +166,11 @@ class Settings(BaseSettings):
     def upper_case_log_level(cls, value: object) -> object:
         # "info" names the same level as "INFO"; anything else still fails at startup.
         return value.strip().upper() if isinstance(value, str) else value
+
+    @field_validator("gemini_review_thinking_level", mode="before")
+    @classmethod
+    def lower_case_thinking_level(cls, value: object) -> object:
+        return value.strip().lower() if isinstance(value, str) else value
 
     @property
     def allowed_host_set(self) -> frozenset[str]:

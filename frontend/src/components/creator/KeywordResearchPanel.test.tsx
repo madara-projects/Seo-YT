@@ -21,14 +21,14 @@ describe("KeywordResearchPanel", () => {
 
     const panel = screen.getByTestId("keyword-research");
     expect(within(panel).getByText("YouTube evidence")).toHaveClass("text-tone-ok");
-    // The format tag is neither: it says nothing about the subject.
+    // The fixed tag is neither: it says nothing about the subject.
     expect(
       within(panel).getByText(/1 subject tag matches sampled public result metadata; 1 is source-only\./),
     ).toBeInTheDocument();
     expect(within(panel).getByText("Search volume: unavailable.")).toBeInTheDocument();
     expect(within(panel).getByText("Matched 3 sampled results")).toBeInTheDocument();
     expect(within(panel).getByText("From the script only")).toBeInTheDocument();
-    expect(within(panel).getByText("Format tag")).toBeInTheDocument();
+    expect(within(panel).getByText("Your fixed tag")).toBeInTheDocument();
   });
 
   it("marks tags chosen without YouTube research as limited", () => {

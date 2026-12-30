@@ -24,10 +24,16 @@ import {
   stepPromptPart,
   stepText,
   titleOptions,
-  verdictChip,
-  verdictSummary,
 } from "./aiShortsFormat";
 import { AI_SHORTS_LEGACY_PLAN, AI_SHORTS_PLAN } from "@/test/fixtures/aiShorts";
+import { gateView } from "./gate";
+
+/** A verdict of the accuracy-checking gate with the wording verified: the only one that is "Ready". */
+const VERIFIED_GREEN = {
+  verdict: "GREEN",
+  rules_version: "v3-test",
+  sections: { accuracy: { status: "verified", checked_by: ["rules", "model"] } },
+};
 
 describe("quoteBlocker", () => {
   it("asks for the quote first", () => {
@@ -44,6 +50,17 @@ describe("quoteBlocker", () => {
 
   it("caps the mood wish at 200 characters", () => {
     expect(quoteBlocker({ quote: "Silence says everything.", moodHint: "m".repeat(201) })).toMatch(/mood or scene wish to 200/);
+  });
+
+  it("asks for the other channel's name before a Short can be written for it", () => {
+    const quote = { quote: "Silence says everything.", moodHint: "" };
+    expect(quoteBlocker({ ...quote, target_channel_mode: "other", target_channel: " " })).toBe(
+      "Name the channel this video is for, or choose your connected channel.",
+    );
+    expect(quoteBlocker({ ...quote, target_channel_mode: "other", target_channel: "Therla Bro Facts" })).toBeNull();
+    expect(quoteBlocker({ ...quote, target_channel_mode: "connected", target_channel: "" })).toBeNull();
+    // The quote's own problem is still said first.
+    expect(quoteBlocker({ quote: "", moodHint: "", target_channel_mode: "other", target_channel: "" })).toBe("Type the quote first.");
   });
 });
 
@@ -90,20 +107,6 @@ describe("labels", () => {
   it("marks generated text as generated, whoever wrote it", () => {
     expect(sourceChip("gemini")).toEqual({ label: "Written with Gemini", tone: "warn" });
     expect(sourceChip("fallback")).toEqual({ label: "Draft: built-in template", tone: "warn" });
-  });
-
-  it("uses the Creator's quality vocabulary, where no check is never a pass", () => {
-    expect(verdictChip("GREEN")).toEqual({ label: "Passed quality check", tone: "warn" });
-    expect(verdictChip("yellow").label).toMatch(/review warnings/);
-    expect(verdictChip("RED")).toEqual({ label: "Failed quality check", tone: "bad" });
-    expect(verdictChip(undefined)).toEqual({ label: "Quality not checked", tone: "neutral" });
-  });
-
-  it("says what each verdict means in a sentence", () => {
-    expect(verdictSummary("GREEN")).toBe("The title, description and tags stay true to the quote.");
-    expect(verdictSummary("yellow")).toMatch(/notes to read before you upload/);
-    expect(verdictSummary("RED")).toMatch(/^Fix the notes/);
-    expect(verdictSummary(undefined)).toBe("No quality check ran on this package.");
   });
 
   it("shortens a long quote for a row", () => {
@@ -208,9 +211,9 @@ describe("checks", () => {
   });
 
   it("sums the checks up as ready or a number of things to check", () => {
-    expect(planStatus({ passed: true, issues: [], warnings: [] })).toEqual({ label: "Ready", tone: "ok", count: 0 });
+    expect(planStatus({ passed: true, issues: [], warnings: [] }, VERIFIED_GREEN)).toEqual({ label: "Ready", tone: "ok", count: 0 });
     // Fixes alone leave the plan ready.
-    expect(planStatus({ passed: true, warnings: ["Part 1: added a calm upper-middle"] }).label).toBe("Ready");
+    expect(planStatus({ passed: true, warnings: ["Part 1: added a calm upper-middle"] }, VERIFIED_GREEN).label).toBe("Ready");
     expect(planStatus(AI_SHORTS_PLAN.checks)).toEqual({ label: "1 thing to check", tone: "warn", count: 1 });
     expect(planStatus({ passed: false, issues: ["Part 1: no prompt"], warnings: ["Part 2: long"] })).toEqual({
       label: "2 things to check",
@@ -234,15 +237,94 @@ describe("checks", () => {
       count: 2,
     });
     expect(planStatus(AI_SHORTS_PLAN.checks, yellow).label).toBe("3 things to check");
-    expect(planStatus({ passed: true }, { verdict: "RED", issues: ["The title cuts the quote"] })).toEqual({
-      label: "1 thing to check",
-      tone: "bad",
-      count: 1,
-    });
-    // A verdict that lists no notes still asks for a look; a clean or missing one does not.
+    // A failed package is named by the verdict's own label, the same words as on the check.
+    const red = { verdict: "RED", rules_version: "v3-test", issues: ["The title cuts the quote"] };
+    expect(planStatus({ passed: true }, red)).toEqual({ label: gateView(red).chip.label, tone: "bad", count: 1 });
+    expect(planStatus({ passed: true }, red).label).toBe("Failed the accuracy and rules check");
+    expect(planStatus({ passed: true }, { verdict: "RED", issues: ["The title cuts the quote"] }).label).toBe(
+      "Failed the older format check",
+    );
+    // A verdict that lists no notes still asks for a look.
     expect(planStatus({ passed: true }, { verdict: "YELLOW" }).label).toBe("1 thing to check");
-    expect(planStatus({ passed: true }, { verdict: "GREEN", issues: [], warnings: [] }).label).toBe("Ready");
-    expect(planStatus({ passed: true }, undefined).label).toBe("Ready");
+  });
+
+  it("is ready only for a GREEN verdict of the accuracy gate with the wording verified", () => {
+    expect(planStatus({ passed: true }, VERIFIED_GREEN)).toEqual({ label: "Ready", tone: "ok", count: 0 });
+    // No check ran on the package: clean prompts alone are never "Ready".
+    expect(planStatus({ passed: true }, undefined)).toEqual({ label: "Package not checked", tone: "neutral", count: 0 });
+    expect(planStatus({ passed: true, issues: [], warnings: [] })).toEqual({ label: "Package not checked", tone: "neutral", count: 0 });
+    expect(planStatus({ passed: true }, {})).toEqual({ label: "Package not checked", tone: "neutral", count: 0 });
+    // The older rules read the format only.
+    expect(planStatus({ passed: true }, { verdict: "GREEN", issues: [], warnings: [] })).toEqual({
+      label: "Format-only check",
+      tone: "warn",
+      count: 0,
+    });
+    expect(planStatus({ passed: true }, { status: "pass", passed: true, verdict: "GREEN", rules_version: "phase2g-v1" }).label).toBe(
+      "Format-only check",
+    );
+    // A v3 GREEN whose wording nobody verified is not ready either.
+    const unverified = { verdict: "GREEN", rules_version: "v3-test", sections: { accuracy: { status: "not_verified", checked_by: ["rules"] } } };
+    const status = planStatus({ passed: true }, unverified);
+    expect(status.label).not.toBe("Ready");
+    expect(status.tone).toBe("warn");
+    for (const quality of [undefined, {}, { verdict: "GREEN" }, unverified, { verdict: "YELLOW" }, red()]) {
+      expect(planStatus({ passed: true }, quality).tone).not.toBe("ok");
+    }
+    function red() {
+      return { verdict: "RED", issues: ["x"] };
+    }
+  });
+
+  it("does not count a note the gate marked as information as a thing to check", () => {
+    const quality = {
+      ...VERIFIED_GREEN,
+      issues: [],
+      warnings: [
+        { code: "keyword_not_in_title", severity: "info", message: "The main search phrase is not in the title." },
+        { code: "tag_volume", severity: "info", message: "Tags are informational on a Short." },
+      ],
+    };
+    expect(packageFindings(quality)).toEqual([]);
+    expect(planStatus({ passed: true }, quality)).toEqual({ label: "Ready", tone: "ok", count: 0 });
+
+    // A real warning beside them still counts, once.
+    const mixed = { ...quality, verdict: "YELLOW", warnings: [...quality.warnings, { severity: "warning", message: "Only 2 titles passed" }] };
+    expect(packageFindings(mixed)).toEqual([{ severity: "warning", part: null, text: "Only 2 titles passed." }]);
+  });
+
+  it("a passing verdict whose wording nobody verified is a thing to check, not Ready", () => {
+    // The gate's answer when no model review was passed to it: GREEN, accuracy not verified, no note.
+    const unreviewed = {
+      verdict: "GREEN",
+      issues: [],
+      warnings: [],
+      rules_version: "v3-2026-12",
+      sections: { accuracy: { status: "not_verified", checked_by: ["rules"], not_verified_reason: "" } },
+    };
+    expect(packageFindings(unreviewed)).toEqual([
+      {
+        severity: "warning",
+        part: null,
+        text: "The model review did not check the title and description against the quote, so read them against it yourself.",
+      },
+    ]);
+    expect(planStatus({ passed: true }, unreviewed)).toEqual({ label: "1 thing to check", tone: "warn", count: 1 });
+    // When the gate's own note already says so, it is counted once.
+    const noted = {
+      ...unreviewed,
+      verdict: "YELLOW",
+      warnings: [{ code: "claims_not_verified", severity: "warning", message: "The wording could not be checked", reason: "timeout" }],
+    };
+    expect(packageFindings(noted)).toHaveLength(1);
+    // A verified package, and one from the older rules, are left alone.
+    expect(packageFindings(AI_SHORTS_PLAN.package?.generation_quality)).toEqual([]);
+    expect(packageFindings({ verdict: "GREEN", issues: [], warnings: [] })).toEqual([]);
+  });
+
+  it("names the check, never a quality score, when a verdict lists nothing", () => {
+    expect(packageFindings({ verdict: "RED" })[0]?.text).toBe("The package failed its accuracy and rules check.");
+    expect(packageFindings({ verdict: "YELLOW" })[0]?.text).toBe("The accuracy and rules check asks for a review before you upload.");
   });
 });
 
@@ -283,14 +365,24 @@ describe("package helpers", () => {
   });
 
   it("reads quality notes whether they are strings or objects", () => {
-    expect(qualityNotes(["Too long", { message: "Missing #shorts" }, { reason: "Generic" }, { code: "dup" }, 7, ""])).toEqual([
+    expect(qualityNotes(["Too long", { message: "Missing #shorts" }, { reason: "A generic reason" }, { code: "dup" }, 7, ""])).toEqual([
       "Too long",
       "Missing #shorts",
-      "Generic",
-      "dup",
+      "A generic reason",
+      "Dup.",
     ]);
     expect(qualityNotes(undefined)).toEqual([]);
     expect(qualityNotes([{ message: "Same note" }, "Same note", { message: "Another note" }])).toEqual(["Same note", "Another note"]);
+  });
+
+  it("leaves out a note marked info, so it can never be printed as a warning", () => {
+    expect(
+      qualityNotes([
+        { severity: "info", message: "Tags are informational on a Short." },
+        { severity: "warning", message: "Only 2 titles passed" },
+        { severity: "error", message: "Description is empty." },
+      ]),
+    ).toEqual(["Only 2 titles passed", "Description is empty."]);
   });
 
   it("offers the Creator's languages without the one that needs a video", () => {

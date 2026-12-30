@@ -304,15 +304,17 @@ class TestEngineStages(unittest.TestCase):
             "language_context": {"language": "english", "region": "global"},
         }
         package = build_seo_package("generate seo", brief["content"], research, self.store)
-        self.assertEqual(
-            [item["package_intent"] for item in package["title_variants"][:3]],
-            ["Search", "Browse", "Existing audience"],
-        )
+        # The writer stage no longer claims a YouTube surface by list position ("Search", "Browse",
+        # "Existing audience"): a variant row carries its kind of framing and nothing more.
+        for item in package["title_variants"][:3]:
+            self.assertEqual(item["package_intent"], item["mechanism"])
+            self.assertEqual(item["discovery_surface"], item["mechanism"])
+            self.assertNotIn(item["package_intent"], {"Search", "Browse", "Existing audience"})
         # The packages label each title by what it does, not by its position:
         # a how-to is Search; a hidden-bug tease and a first-person story are Browse.
         self.assertEqual(
             [item["best_for"] for item in package["title_thumbnail_packages"][:3]],
-            ["Search / new viewers", "Browse / home and suggested viewers", "Browse / home and suggested viewers"],
+            ["Search", "Home and suggested", "Home and suggested"],
         )
 
     @patch("win_engine.generation.strategy_engine.write_multilang_packages_with_source")
@@ -629,9 +631,10 @@ class TestEngineStages(unittest.TestCase):
             region="global",
         )
         self.assertEqual(timing["sample_size"], 0)
-        self.assertEqual(timing["confidence"], "LOW")
-        self.assertEqual(timing["basis"], "general_recommendation")
-        self.assertIn("not yet established", timing["reasoning"])
+        # Gate v3: with no history there is no window and no confidence, not a "general" one.
+        self.assertEqual(timing["confidence"], "NONE")
+        self.assertEqual(timing["basis"], "no_reliable_pattern")
+        self.assertIn("No posting time is recommended", timing["reasoning"])
         self.assertNotIn("best upload window", timing["reasoning"])
         self.assertEqual(timing["timezone"], "UTC")
 
@@ -643,8 +646,9 @@ class TestEngineStages(unittest.TestCase):
             region="india",
             timezone_name="Asia/Kolkata",
         )
-        self.assertEqual(timing["recommended_day"], "Wednesday")
-        self.assertEqual(timing["basis"], "general_recommendation")
+        # Gate v3: the fixed general windows (Wednesday 5-7 PM) had no source and are gone.
+        self.assertEqual(timing["recommended_day"], "Any day")
+        self.assertEqual(timing["basis"], "no_reliable_pattern")
         self.assertEqual(timing["public_publication_observation"]["day"], "Thursday")
         self.assertFalse(timing["public_publication_observation"]["recommendation_evidence"])
 
@@ -662,11 +666,15 @@ class TestEngineStages(unittest.TestCase):
             historical_videos=[{"published_at": "2026-08-01T10:00:00Z", "views": 10}] * 5,
             now=datetime(2026, 8, 28, 9, tzinfo=timezone.utc),
         )
-        self.assertEqual(timing["basis"], "personal_audience_activity")
-        self.assertEqual(timing["recommended_day"], "Friday")
-        self.assertEqual(timing["recommended_time"], "7:00 PM - 9:00 PM")
+        # Gate v3: when viewers are online is a hint for early views (YouTube's own wording),
+        # not a personal performance window, so it travels in its own keys and no slot is recommended.
+        self.assertEqual(timing["basis"], "no_reliable_pattern")
+        self.assertEqual(timing["audience_activity_window"]["label"], "When your viewers are online")
+        self.assertEqual(timing["audience_activity_window"]["day"], "Friday")
+        self.assertEqual(timing["audience_activity_window"]["time"], "7:00 PM - 9:00 PM")
+        self.assertEqual((timing["recommended_day"], timing["recommended_time"]), ("Any day", "Any time"))
         self.assertEqual(timing["timezone"], "Asia/Kolkata")
-        self.assertTrue(timing["personalized"])
+        self.assertFalse(timing["personalized"])
 
     def test_upload_timing_uses_owned_history_before_public_patterns(self):
         owned = [
@@ -678,9 +686,11 @@ class TestEngineStages(unittest.TestCase):
             historical_videos=owned,
             timezone_name="Asia/Kolkata",
         )
-        self.assertEqual(timing["basis"], "historical_channel_data")
-        self.assertEqual(timing["sample_size"], 5)
-        self.assertTrue(timing["personalized"])
+        # Gate v3: five uploads' lifetime views are not a pattern. Owned history gives a window only
+        # when first-window results separate a slot beyond chance (tests/test_v3_timing_upload.py).
+        self.assertEqual(timing["basis"], "no_reliable_pattern")
+        self.assertEqual(timing["sample_size"], 0)
+        self.assertFalse(timing["personalized"])
 
     def test_upload_timing_general_fallback_is_honest_and_today_is_dynamic(self):
         timing = build_upload_timing(
@@ -689,11 +699,12 @@ class TestEngineStages(unittest.TestCase):
             timezone_name="Asia/Kolkata",
             now=datetime(2026, 8, 28, 6, tzinfo=timezone.utc),
         )
-        self.assertEqual(timing["basis"], "general_recommendation")
+        self.assertEqual(timing["basis"], "no_reliable_pattern")
         self.assertFalse(timing["personalized"])
-        self.assertIn("Personalized upload timing is not yet established", timing["explanation"])
+        self.assertIn("No posting time is recommended", timing["explanation"])
         self.assertEqual(timing["today_timezone"], "Asia/Kolkata")
-        self.assertIn("insufficient channel evidence", timing["today_recommendation"])
+        # With no pattern there is nothing to say about today; the explanation says it once.
+        self.assertEqual(timing["today_recommendation"], "")
 
     @patch("win_engine.generation.strategy_engine.write_multilang_packages_with_source")
     def test_selected_package_description_is_upload_ready(self, mocked_writer):
@@ -733,7 +744,9 @@ class TestEngineStages(unittest.TestCase):
         self.assertIn("#shorts", hashtag_line)
         self.assertNotIn("#Quotes", hashtag_line)
         self.assertNotIn("#Heartbreak", hashtag_line)
-        self.assertIn("\n\n#shorts", description)
+        # Gate v3: the hashtags that name the video lead the line; #shorts closes it.
+        self.assertTrue(hashtag_line.endswith("#shorts"), hashtag_line)
+        self.assertIn("\n\n#quotes", description)
 
     def test_opportunity_score_has_no_artificial_high_floor(self):
         result = _opportunity_score([], {"score": 85, "label": "SATURATED"}, [])

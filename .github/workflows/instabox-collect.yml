@@ -1,0 +1,58 @@
+# Wakes the app's instabox.sh machine at set times and tells the app to collect
+# the linked videos' due snapshots. A free instabox machine pauses after 30
+# idle minutes, and the app's own timer does not run while it is paused.
+#
+# Off until the repository variable INSTABOX_COLLECT_ENABLED is "true".
+# Setup, the five secrets and how to change the times: docs/DEPLOY_INSTABOX.md.
+name: Wake the hosted app and collect
+
+on:
+  schedule:
+    # UTC. 00:15, 06:15, 12:15 and 18:15 UTC are 05:45, 11:45, 17:45 and 23:45
+    # India time. GitHub may start a scheduled run some minutes late.
+    - cron: "15 0,6,12,18 * * *"
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: instabox-collect
+  cancel-in-progress: false
+
+jobs:
+  collect:
+    if: ${{ vars.INSTABOX_COLLECT_ENABLED == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Wake the machine
+        env:
+          INSTABOX_API_KEY: ${{ secrets.INSTABOX_API_KEY }}
+          INSTABOX_MACHINE: ${{ secrets.INSTABOX_MACHINE }}
+        run: npx --yes instabox@latest wake "$INSTABOX_MACHINE"
+
+      - name: Run the collector
+        env:
+          APP_URL: ${{ secrets.INSTABOX_APP_URL }}
+          PORT_TOKEN: ${{ secrets.INSTABOX_PORT_TOKEN }}
+          ADMIN_TOKEN: ${{ secrets.WIN_ENGINE_ADMIN_API_TOKEN }}
+        run: |
+          # A request that arrives while the machine is still waking gets a 503; curl tries again.
+          code=$(curl --silent --show-error --output result.json --write-out '%{http_code}' \
+            --retry 6 --retry-delay 15 --retry-all-errors --max-time 240 \
+            --request POST "${APP_URL%/}/api/snapshot-collector/run" \
+            --header "Authorization: Bearer $PORT_TOKEN" \
+            --header "X-Admin-Token: $ADMIN_TOKEN")
+          if [ "$code" != "200" ]; then
+            echo "The app answered $code." >&2
+            exit 1
+          fi
+          # Only what the run did; no video ids in the log.
+          jq '{state, counts}' result.json
+          state=$(jq -r '.state' result.json)
+          case "$state" in
+            disabled|unconfigured|reconnect_required|error)
+              echo "The collector did not collect: $state. See docs/DEPLOY_INSTABOX.md." >&2
+              exit 1
+              ;;
+          esac

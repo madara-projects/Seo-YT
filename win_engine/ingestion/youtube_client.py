@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import html
 import logging
+import re
 import threading
 import time
 from datetime import date, datetime, timezone
@@ -21,6 +22,69 @@ logger = logging.getLogger(__name__)
 _ESCAPED_TEXT_FIELDS = ("title", "description", "channel_title")
 # Detail each result carries for the response only; saved runs and evidence leave it out.
 DETAIL_FIELDS = ("tags", "full_description", "default_audio_language")
+
+_MALFORMED_WARNING = "YouTube returned an answer this app could not read. Try again shortly."
+# Parts of an API resource that are objects, and objects inside them. An
+# answer with HTTP 200 whose "statistics" is a list or whose "snippet" is null
+# raised AttributeError in whichever reader met it first, an unexplained 500.
+_OBJECT_PARTS = ("snippet", "statistics", "contentDetails", "status", "brandingSettings", "topicDetails")
+_NESTED_OBJECTS = {"snippet": ("thumbnails", "localized"), "contentDetails": ("relatedPlaylists",),
+                   "brandingSettings": ("channel",)}
+
+
+class MalformedYouTubeResponse(requests.RequestException):
+    """YouTube answered 200 with a body that is not the documented JSON object.
+
+    A RequestException, so every caller that already answers a failed lookup
+    (a 502 for the page, an empty result for research) answers this the same way.
+    """
+
+
+def _thumbnail_url(thumbnails: Any) -> str | None:
+    """The high (else default) thumbnail's address, or None when the answer holds none in that shape."""
+
+    if not isinstance(thumbnails, dict):
+        return None
+    for size in ("high", "default"):
+        entry = thumbnails.get(size)
+        if isinstance(entry, dict) and entry.get("url"):
+            return entry.get("url")
+    return None
+
+
+def well_formed_payload(payload: Any) -> dict[str, Any] | None:
+    """An API answer made safe to read, or None when it is not an answer at all.
+
+    None for a body that is not a JSON object, or whose "items" is not a list.
+    Otherwise the same payload with entries of "items" that are not objects
+    left out, and with every part that should be an object but is something
+    else (a string, a list, a number) replaced by an empty one, so a reader
+    finds nothing there instead of failing. A part that is null stays null:
+    that is how the API says "none", and the readers take it as empty.
+    """
+
+    if not isinstance(payload, dict):
+        return None
+    if "items" not in payload:
+        return payload
+    if not isinstance(payload["items"], list):
+        return None
+    items: list[dict[str, Any]] = []
+    for raw in payload["items"]:
+        if not isinstance(raw, dict):
+            continue
+        item = dict(raw)
+        for part in _OBJECT_PARTS:
+            if item.get(part) is None:
+                continue
+            value = dict(item[part]) if isinstance(item[part], dict) else {}
+            for nested in _NESTED_OBJECTS.get(part, ()):
+                if nested in value and not isinstance(value[nested], dict):
+                    value[nested] = {}
+            item[part] = value
+        items.append(item)
+    return {**payload, "items": items}
+
 
 # The language of the videos, for relevanceLanguage. Tanglish is Tamil written
 # in Latin letters.
@@ -85,6 +149,8 @@ class YouTubeClient:
     # Short-window limits clear within seconds; the daily quota does not, so
     # only these reasons are retried.
     _BURST_LIMIT_REASONS = {"rateLimitExceeded", "userRateLimitExceeded"}
+    # The project's daily quota is spent: nothing but the reset at midnight Pacific time clears these.
+    _DAILY_QUOTA_REASONS = {"quotaExceeded", "dailyLimitExceeded"}
     # Google's transient server errors ("backendError", "serviceUnavailable"), also retried.
     _SERVER_ERRORS = {500, 502, 503, 504}
     # Reasons that condemn the key or its project rather than the request, so
@@ -161,8 +227,10 @@ class YouTubeClient:
         results: List[dict[str, Any]] = []
 
         for item in items:
-            video_id = item.get("id", {}).get("videoId")
-            snippet = item.get("snippet", {})
+            # A search result's id is an object; anything else names no video.
+            item_id = item.get("id")
+            video_id = item_id.get("videoId") if isinstance(item_id, dict) else None
+            snippet = item.get("snippet") or {}
 
             if not video_id:
                 continue
@@ -241,13 +309,13 @@ class YouTubeClient:
         if not items:
             return None
         item = items[0]
-        snippet, stats = item.get("snippet", {}), item.get("statistics", {})
+        snippet, stats = item.get("snippet") or {}, item.get("statistics") or {}
         uploads = ((item.get("contentDetails") or {}).get("relatedPlaylists") or {}).get("uploads")
         if uploads:
             self._uploads_playlists[channel_id] = uploads
         return {
             "channel_id": item.get("id"), "title": snippet.get("title"),
-            "description": snippet.get("description"), "thumbnail_url": ((snippet.get("thumbnails") or {}).get("high") or (snippet.get("thumbnails") or {}).get("default") or {}).get("url"),
+            "description": snippet.get("description"), "thumbnail_url": _thumbnail_url(snippet.get("thumbnails")),
             # A hidden subscriber count is unknown, not zero subscribers.
             "subscriber_count": None if stats.get("hiddenSubscriberCount") else stats.get("subscriberCount"),
             "video_count": stats.get("videoCount"),
@@ -263,6 +331,53 @@ class YouTubeClient:
         videos = self._get_videos([video_id], raise_on_error=raise_on_error)
         return videos[0] if videos else None
 
+    def get_video_resource(self, video_id: str, *, raise_on_error: bool = False) -> dict[str, Any] | None:
+        """One public video as the API returns it, or None when YouTube has none for the ID.
+
+        ``get_video`` flattens the record and drops its tags, category, the two
+        language settings, the captions flag and the made-for-kids status. The
+        video check reads those, and videos.list is 1 unit whatever the parts.
+        """
+        if not self._api_keys:
+            self._last_warning = "YouTube API key is missing."
+            return None
+        payload = self._request_json(self._VIDEOS_URL, {
+            "part": "snippet,statistics,contentDetails,status,topicDetails", "id": video_id,
+        }, raise_on_error=raise_on_error, object_items=True)
+        items = payload.get("items", []) if payload else []
+        if not items:
+            return None
+        item = items[0]
+        snippet = item.get("snippet")
+        if item.get("id") != video_id or not isinstance(snippet, dict) or not isinstance(snippet.get("title"), str):
+            # A record without a snippet and title, or one for another video, is not this video's
+            # record: a failed lookup, never a report on "a video with no title".
+            self._last_warning = _MALFORMED_WARNING
+            if raise_on_error:
+                raise MalformedYouTubeResponse(_MALFORMED_WARNING)
+            return None
+        return item
+
+    def get_channel_resource(self, channel_id: str, *, raise_on_error: bool = False) -> dict[str, Any] | None:
+        """One public channel as the API returns it (1 unit), or None when it cannot be read.
+
+        Adds what ``get_channel`` leaves out: the country, and the keywords in brandingSettings.
+        """
+        if not self._api_keys:
+            self._last_warning = "YouTube API key is missing."
+            return None
+        payload = self._request_json(self._CHANNELS_URL, {
+            "part": "snippet,statistics,contentDetails,brandingSettings,status", "id": channel_id,
+        }, raise_on_error=raise_on_error)
+        items = payload.get("items", []) if payload else []
+        if not items:
+            return None
+        uploads = ((items[0].get("contentDetails") or {}).get("relatedPlaylists") or {}).get("uploads")
+        if uploads:
+            # list_channel_videos then needs no second channels.list call.
+            self._uploads_playlists[channel_id] = uploads
+        return items[0]
+
     def _get_videos(self, video_ids: list[str], *, raise_on_error: bool = False) -> list[dict[str, Any]]:
         if not video_ids:
             return []
@@ -272,7 +387,8 @@ class YouTubeClient:
         items = payload.get("items", []) if payload else []
         results = []
         for item in items:
-            snippet, stats, details = item.get("snippet", {}), item.get("statistics", {}), item.get("contentDetails", {})
+            snippet, stats, details = (item.get("snippet") or {}, item.get("statistics") or {},
+                                       item.get("contentDetails") or {})
             results.append({
             "video_id": item.get("id"), "channel_id": snippet.get("channelId"),
             "channel_title": snippet.get("channelTitle"), "title": snippet.get("title"),
@@ -348,8 +464,8 @@ class YouTubeClient:
         stats_map: dict[str, dict[str, Any]] = {}
         for item in payload.get("items", []):
             video_id = item.get("id")
-            statistics = item.get("statistics", {})
-            content_details = item.get("contentDetails", {})
+            statistics = item.get("statistics") or {}
+            content_details = item.get("contentDetails") or {}
             snippet = item.get("snippet") or {}
             if video_id:
                 stats_map[video_id] = {
@@ -387,7 +503,7 @@ class YouTubeClient:
         stats_map: dict[str, dict[str, Any]] = {}
         for item in payload.get("items", []):
             channel_id = item.get("id")
-            statistics = item.get("statistics", {})
+            statistics = item.get("statistics") or {}
             if channel_id:
                 stats_map[channel_id] = statistics
 
@@ -398,7 +514,16 @@ class YouTubeClient:
         url: str,
         params: dict[str, Any],
         raise_on_error: bool = False,
+        *,
+        object_items: bool = False,
     ) -> dict[str, Any]:
+        """The JSON object YouTube answered with, or {} for a failed request.
+
+        ``object_items`` is for a lookup of one named record: an ``items`` entry
+        that is not an object (null, a string) then makes the whole answer
+        malformed instead of being skipped, so it is not read as "no such video".
+        """
+
         self._refresh_quota_window()
         last_error: Exception | None = None
         warnings: list[str] = []
@@ -412,7 +537,23 @@ class YouTubeClient:
                 self._rotation.active_index = key_index
                 if warnings:
                     self._last_warning = " ".join(warnings)
-                return response.json()
+                try:
+                    raw = response.json()
+                    payload = well_formed_payload(raw)
+                    if object_items and payload is not None and isinstance(raw.get("items"), list) and any(
+                        not isinstance(item, dict) for item in raw["items"]
+                    ):
+                        payload = None
+                except RecursionError:  # JSON nested deeper than the parser will follow
+                    payload = None
+                except ValueError as exc:  # not JSON at all (a captive portal's page, a cut-off body)
+                    if isinstance(exc, requests.RequestException):
+                        raise
+                    payload = None
+                if payload is None:
+                    # HTTP 200, but not the documented object: a failed lookup, never a crash.
+                    raise MalformedYouTubeResponse(_MALFORMED_WARNING)
+                return payload
             except requests.HTTPError as exc:
                 last_error = exc
                 reason = self._extract_error_reason(exc.response)
@@ -432,7 +573,10 @@ class YouTubeClient:
             except requests.RequestException as exc:
                 last_error = exc
                 logger.warning("YouTube request failed: %s", type(exc).__name__)
-                self._last_warning = "YouTube API request failed. Check the network connection."
+                self._last_warning = (
+                    _MALFORMED_WARNING if isinstance(exc, MalformedYouTubeResponse)
+                    else "YouTube API request failed. Check the network connection."
+                )
                 if raise_on_error:
                     raise
                 return {}
@@ -495,7 +639,7 @@ class YouTubeClient:
 
         try:
             error = response.json().get("error")
-        except (AttributeError, ValueError):  # no response, a list, or an HTML error page
+        except (AttributeError, ValueError, RecursionError):  # no response, a list, an HTML error page, endless nesting
             return []
         if not isinstance(error, dict):
             return []
@@ -512,7 +656,7 @@ class YouTubeClient:
             return reasons[0]
         try:
             message = str((response.json().get("error") or {}).get("message") or "")
-        except (AttributeError, ValueError):
+        except (AttributeError, ValueError, RecursionError):
             # Proxies and outages answer with an HTML page, which no warning should repeat.
             return f"HTTP {response.status_code}"
         return message[: self._MAX_REASON_LENGTH] or None
@@ -534,3 +678,21 @@ class YouTubeClient:
             "warning": self._last_warning,
             "quota_date": self._rotation.quota_date.isoformat(),
         }
+
+
+def daily_quota_exhausted(error: BaseException | None, warning: str | None) -> bool:
+    """Whether a failed request ended because the day's quota is used up.
+
+    ``error`` is what a ``raise_on_error`` call raised and ``warning`` is
+    ``runtime_state()["warning"]`` straight after it. The error carries the
+    reasons of the last key tried; the warning names the reason of each key
+    tried before it ("API key 1 hit quotaExceeded; switched to next key.").
+    A key that met a short-window limit may answer again within seconds, so a
+    failure with one of those is not an exhausted day.
+    """
+
+    reasons = set(YouTubeClient._error_reasons(getattr(error, "response", None)))
+    reasons.update(re.findall(r"[A-Za-z_]+", warning or ""))
+    if reasons & YouTubeClient._BURST_LIMIT_REASONS:
+        return False
+    return bool(reasons & YouTubeClient._DAILY_QUOTA_REASONS)

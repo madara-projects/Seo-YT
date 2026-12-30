@@ -1,0 +1,159 @@
+{
+ "name": "santa-32-years",
+ "source": "Live run of 24 Dec 2026 on the running app (scratchpad/seoyt/live1) and the creator's spec.json.",
+ "kind": "what_if",
+ "target_channel": "Therla Bro",
+ "request": {
+  "video_format": "youtube_shorts",
+  "language": "english",
+  "video_language": "english",
+  "region": "global",
+  "title_style": "balanced",
+  "voice_over": "present",
+  "script": "Give Santa a sleigh that can teleport. He'd still be late. Say he has thirty-one hours, and a billion doors to visit. That's about nine thousand deliveries every second. In the time it takes you to ring one doorbell, he's already through an entire neighbourhood. Now give him just one second at each door. Drop the gift. Move on. How long would that take? Almost thirty-two years. And that's with the sleigh parked.",
+  "duration_seconds": 31,
+  "visual_requirements": "Paper pop-up animation",
+  "unique_angle": "Even a teleporting Santa fails: one second at each of a billion doors takes almost 32 years",
+  "target_audience": "curious viewers who like quick maths and what if facts",
+  "viewer_promise": "See the simple maths that makes Santa impossible",
+  "thumbnail_idea": "Snowed-over parked sleigh: SANTA NEEDS 32 YEARS",
+  "factual_claims": "Assuming 1 billion stops and 31 hours: about 9,000 deliveries a second. 1 billion seconds is about 31.7 years.",
+  "claim_restrictions": "1 billion stops is an assumption for the sum, not a real count of homes.",
+  "content_constraints": "Fun tone, Christmas Eve release. Do not say Santa is not real."
+ },
+ "writer_answers": [
+  {
+   "title": "The math of a teleporting Santa taking one second per door",
+   "variants": [
+    "The math of a teleporting Santa taking one second per door",
+    "Nine thousand deliveries a second with a teleporting sleigh",
+    "How long it takes a teleporting Santa to visit a billion doors",
+    "What if Santa had a teleporting sleigh?",
+    "Why a teleporting Santa would still be late 🎅"
+   ],
+   "description": "Give Santa a sleigh that can teleport, and he'd still be late. See the simple math of a billion doors and a teleporting sleigh.",
+   "tags": [
+    "physics of santa",
+    "holiday physics",
+    "santa delivery math"
+   ],
+   "hashtags": [
+    "#physics",
+    "#HolidayPhysics"
+   ]
+  },
+  {
+   "title": "What if Santa had a teleporting sleigh?",
+   "variants": [
+    "What if Santa had a teleporting sleigh?",
+    "Why a teleporting Santa would still be late 🎅"
+   ],
+   "description": "Give Santa a sleigh that can teleport, and he'd still be late. See the simple math of a billion doors and a teleporting sleigh.",
+   "tags": [
+    "physics of santa",
+    "holiday physics",
+    "santa delivery math"
+   ],
+   "hashtags": [
+    "#physics",
+    "#HolidayPhysics"
+   ]
+  }
+ ],
+ "live": {
+  "verdict": "RED",
+  "title": "What if Santa had a teleporting sleigh?",
+  "title_variants": [
+   "What if Santa had a teleporting sleigh?",
+   "Why a teleporting Santa would still be late 🎅"
+  ],
+  "rejected_titles": [
+   {
+    "title": "The math of a teleporting Santa taking one second per door",
+    "codes": [
+     "misleading_framing"
+    ]
+   },
+   {
+    "title": "Nine thousand deliveries a second with a teleporting sleigh",
+    "codes": [
+     "misleading_framing"
+    ]
+   },
+   {
+    "title": "How long it takes a teleporting Santa to visit a billion doors",
+    "codes": [
+     "hypothetical_stated_as_fact"
+    ]
+   }
+  ],
+  "description": "Give Santa a sleigh that can teleport, and he'd still be late. See the simple math of a billion doors and a teleporting sleigh.\n\n#physics #HolidayPhysics #shorts",
+  "tags": [
+   "physics of santa",
+   "holiday physics",
+   "santa delivery math",
+   "yt",
+   "shorts"
+  ],
+  "hashtags": [
+   "#physics",
+   "#HolidayPhysics",
+   "#shorts"
+  ],
+  "thumbnail_texts": [
+   "WHAT IF SANTA HAD A TELEPORTING SLEIGH",
+   "SANTA WOULD STILL BE LATE"
+  ],
+  "accuracy_rejected": [
+   {
+    "kind": "title",
+    "text": "The math of a teleporting Santa taking one second per door",
+    "code": "misleading_framing"
+   },
+   {
+    "kind": "title",
+    "text": "Nine thousand deliveries a second with a teleporting sleigh",
+    "code": "misleading_framing"
+   },
+   {
+    "kind": "title",
+    "text": "How long it takes a teleporting Santa to visit a billion doors",
+    "code": "hypothetical_stated_as_fact"
+   },
+   {
+    "kind": "description",
+    "text": "Give Santa a sleigh that can teleport, and he'd still be late. See the simple math of a billion doors and a teleporting sleigh.",
+    "code": "misleading_framing"
+   }
+  ]
+ },
+ "as_fact": {
+  "titles": [],
+  "description": ""
+ },
+ "owner_final": {
+  "title": "Why Santa would still be late with a teleporting sleigh 🎅",
+  "other_titles": [
+   "Physics of Santa: why a teleporting sleigh still fails",
+   "The physics of Santa's impossible 32-year schedule"
+  ],
+  "description": "The physics of Santa breaks down when you run the numbers on a billion doors. Even with a teleporting sleigh, spending just one second at each stop takes almost 32 years.\n\nThe maths: 1 billion stops in 31 hours is about 9,000 deliveries every second. 1 billion seconds is about 31.7 years. The 1 billion stops is an assumption, not a count of real homes.\n\n#shorts #christmas #physics\n\nVoice made with Pocket TTS by Kyutai, CC BY 4.0 (https://creativecommons.org/licenses/by/4.0/), voice from the VCTK Corpus (University of Edinburgh), CC BY 4.0.",
+  "hashtags": [
+   "#shorts",
+   "#christmas",
+   "#physics"
+  ],
+  "tags": [
+   "physics of santa",
+   "santa math",
+   "how does santa deliver presents",
+   "what if santa was real",
+   "santa claus facts",
+   "christmas facts",
+   "1 billion seconds",
+   "how long is a billion seconds",
+   "yt",
+   "shorts"
+  ]
+ }
+}

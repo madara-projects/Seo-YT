@@ -378,7 +378,12 @@ class UnmeasuredScoreTests(unittest.TestCase):
         self.assertIn("description_score", quality["not_measured"])
         target = enforce_quality_target(gate)["quality_target"]
         self.assertIn("title_score", target["not_measured"])
-        self.assertIn("title_score (not measured)", enforce_quality_target(gate)["warnings"][-1]["message"])
+        # In plain words: an unmeasured score is named as that, never as a low score or an internal field.
+        message = enforce_quality_target(gate)["warnings"][-1]["message"]
+        self.assertIn("title wording", message)
+        self.assertIn("could not be measured", message)
+        self.assertNotIn("title_score", message)
+        self.assertNotIn("below this tool", message)
 
     def test_a_sparse_source_description_is_not_measured(self):
         gate = evaluate_package_quality(

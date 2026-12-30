@@ -450,7 +450,7 @@ class ReviewRoundTests(unittest.TestCase):
         hashtags = focused_short_hashtags(["2 ingredient ice cream", "2 ingredient ice cream recipe", "instant mango ice cream"])
         # "#2IngredientIceCreamRecipe" repeats the first; and a Short now
         # carries at most one compound hashtag, so "#MangoIceCream" waits.
-        self.assertEqual(hashtags, ["#shorts", "#2IngredientIceCream"])
+        self.assertEqual(hashtags, ["#2IngredientIceCream", "#shorts"])  # gate v3: #shorts last
         self.assertEqual(force_hashtags(["#ColdBrew", "#ColdBrewCoffee", "#Coffee"], "", "cooking"), ["#ColdBrew", "#Coffee"])
 
     def test_searched_emotional_phrases_survive(self):
@@ -598,11 +598,11 @@ class LiveAuditRoundTwoTests(unittest.TestCase):
         # ("#MangoIceCreamRecipe") and at most one compound.
         self.assertEqual(
             focused_short_hashtags(["easy mango ice cream recipe", "how to make mango ice cream", "ice cream", "yt", "shorts"]),
-            ["#shorts", "#MangoIceCream"],
+            ["#MangoIceCream", "#shorts"],
         )
         self.assertEqual(focused_short_hashtags(["chettinad biryani recipe in tamil"]),
-                         ["#shorts", "#ChettinadBiryaniRecipe"])
-        self.assertEqual(focused_short_hashtags(["gta 6 trailer"], {"gta": "GTA"}), ["#shorts", "#GTA6Trailer"])
+                         ["#ChettinadBiryaniRecipe", "#shorts"])
+        self.assertEqual(focused_short_hashtags(["gta 6 trailer"], {"gta": "GTA"}), ["#GTA6Trailer", "#shorts"])
 
     def test_title_timescale_must_come_from_the_source(self):
         from win_engine.analysis.generation_quality import title_duration_issues

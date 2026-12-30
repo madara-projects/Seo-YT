@@ -10,10 +10,20 @@ from __future__ import annotations
 
 import re
 from difflib import SequenceMatcher
+from functools import lru_cache
 from itertools import pairwise
 from os.path import commonprefix
 from typing import Any, Iterable
 
+from win_engine.analysis.source_fidelity import (
+    FIDELITY_CODES,
+    claim_source_text,
+    fidelity_findings,
+    is_source_verbatim,
+    rules_can_read,
+    source_is_hypothetical,
+    video_length_spans,
+)
 from win_engine.analysis.source_cues import (
     QUOTE_PHRASE_STARTS,
     affirmed_feeling_words,
@@ -25,7 +35,7 @@ from win_engine.analysis.source_cues import (
     source_quote,
     timestamp_line,
 )
-from win_engine.analysis.text_tokens import normalize_unicode, unicode_words, word_spans
+from win_engine.analysis.text_tokens import normalize_unicode, unicode_words, word_spans, written_hashtags
 from win_engine.analysis.topic_lock import normalize_hashtag
 from win_engine.analysis.transliteration import phonetic_key, phonetic_keys, phonetic_match
 
@@ -115,6 +125,34 @@ _PROCESS_NARRATION_RE = re.compile(
     r"|\bno\s+(?:invented|added|made[\s-]up)\s+(?:details?|stor(?:y|ies)|facts?|events?)\b",
     re.IGNORECASE,
 )
+
+
+def description_review_text(value: Any) -> str:
+    """A description as the model review should read it: everything a viewer sees.
+
+    The prose, the chapter lines and the hashtag line, with blank runs
+    collapsed. ``description_prose`` is the same text without the last two;
+    the gate accepts a review item written against either, and counts the
+    chapter lines as read only when the item had them.
+    """
+
+    return re.sub(r"\n{3,}", "\n\n", normalize_unicode(value)).strip()
+
+
+def description_chapter_labels(value: Any) -> list[str]:
+    """The text of each chapter line: "The pumps shut down" from "0:05 The pumps shut down"."""
+
+    found = (timestamp_line(line) for line in normalize_unicode(value).splitlines())
+    return [item[2].strip() for item in found if item and item[2].strip()]
+
+
+def description_hashtags(value: Any) -> list[str]:
+    """The hashtags a description carries on its own hashtag lines, as written."""
+
+    return [
+        tag for line in normalize_unicode(value).splitlines()
+        if re.fullmatch(r"\s*(?:#[^\s#]+\s*)+", line) for tag in re.findall(r"#[^\s#]+", line)
+    ]
 
 
 def description_prose(value: Any) -> str:
@@ -535,9 +573,15 @@ def title_reverses_quote(title: Any, quote: Any) -> bool:
         return False
     quote_tokens = unicode_words(flat_quote, min_length=1)
     title_tokens = unicode_words(body, min_length=1)
+    # A question asserts nothing. One built from the quote's own words asks
+    # the viewer what the quote asks ("Why do you keep visiting the circus?"
+    # for "... ask yourself why you keep visiting the circus").
+    if body.rstrip().endswith("?") and _ASKED_RE.search(body) and _shares_run(title_tokens, quote_tokens, 3):
+        return False
     quote_negates = _has_negator(quote_tokens)
     title_negates = _has_negator(title_tokens)
-    if not title_negates and _asserts_denied_words(title_tokens, flat_quote):
+    if not title_negates and not any(token in _STOP_VERBS for token in title_tokens[:2]) and _asserts_denied_words(
+            title_tokens, flat_quote):
         return True
     meaningful = set(_meaningful_words(flat_quote)) & set(_meaningful_words(body))
     for word in meaningful:
@@ -546,11 +590,40 @@ def title_reverses_quote(title: Any, quote: Any) -> bool:
         title_uses = [_negated_at(title_tokens, i) for i, token in enumerate(title_tokens) if _quality_root(token) == root]
         if not quote_uses or not title_uses:
             continue
+        # "Stop blaming the clown" says what "don't blame the clown" says:
+        # stopping is the title's negation, as long as the other side's own
+        # negation is a plain one ("never stopped loving" is not).
         if all(quote_uses) and not any(title_uses) and not title_negates:
-            return True
+            if not (_stopped(title_tokens, root) and not _stopped(quote_tokens, root)):
+                return True
         if all(title_uses) and not any(quote_uses) and not quote_negates:
-            return True
+            if not (_stopped(quote_tokens, root) and not _stopped(title_tokens, root)):
+                return True
     return False
+
+
+_STOP_VERBS = {"stop", "stops", "stopped", "stopping", "quit", "quits", "quitting"}
+# A question in its grammar, not a statement with a question mark: "Why do
+# you keep ...?", "Are you letting ...?"; not "Why I finally stopped loving you?".
+_ASKED_RE = re.compile(
+    r"^\W*(?:(?:why|how|when|where|what|who)\s+)?(?:do|does|did|are|is|am|was|were|will|would|can|could|should|"
+    r"have|has)\s+(?:you|i|we|they|he|she|it|your|my|the|this|that|anyone|someone)\b",
+    re.IGNORECASE,
+)
+
+
+def _stopped(tokens: list[str], root: str) -> bool:
+    """Whether every use of the word follows "stop" or "quit" within two words: "stop blaming"."""
+
+    uses = [index for index, token in enumerate(tokens) if _quality_root(token) == root]
+    return bool(uses) and all(any(token in _STOP_VERBS for token in tokens[max(0, index - 2):index]) for index in uses)
+
+
+def _shares_run(left: list[str], right: list[str], size: int) -> bool:
+    """Whether two word lists share a run of ``size`` consecutive words."""
+
+    runs = {tuple(right[start:start + size]) for start in range(len(right) - size + 1)}
+    return any(tuple(left[start:start + size]) in runs for start in range(len(left) - size + 1))
 
 
 def quote_title_issues(title: Any, quote: Any, *, index: int | None = None) -> list[dict[str, Any]]:
@@ -559,9 +632,10 @@ def quote_title_issues(title: Any, quote: Any, *, index: int | None = None) -> l
     The quote itself, its punchline clause, and a title in new words all
     pass. A title fails when it cuts the quote mid-phrase or ends in "…",
     stops before the quote's turn, reverses the quote's meaning, or is a
-    "<keyword> quotes for ..." search construction. Its length is judged on
-    the package (30-70 characters for a GREEN verdict); YouTube's own
-    100-character limit rejects a title outright.
+    "<keyword> quotes for ..." search construction. YouTube's 100-character
+    limit is the only length rule. A clause of a quote that would fit whole
+    still passes here; the gate notes it as ``partial_quote_title`` and
+    ``short_title_fit`` ranks the whole quote above it.
     """
 
     issues: list[dict[str, Any]] = []
@@ -600,7 +674,8 @@ def quote_title_issues(title: Any, quote: Any, *, index: int | None = None) -> l
 def safe_quote_title(quote: Any) -> str:
     """The quote as a title that passes this gate's own title checks.
 
-    Whole when it fits, else its best complete span (source_cues.quote_title),
+    Whole when it fits YouTube's 100 characters, else its best complete span
+    (source_cues.quote_title),
     chosen with the checks a quote Short's title is judged by here, so a
     fallback never ships a title the gate would reject as cut, stopped before
     its turn, reversed, ungrammatical or too vague.
@@ -620,7 +695,9 @@ def safe_quote_title(quote: Any) -> str:
             or (len(unicode_words(title)) < 2 and not _is_whole_quote(title, flat))
         )
 
-    return quote_title(flat, accept=passes)
+    # The whole quote is the title up to YouTube's own limit: a clause of it
+    # (the old 85-character cut-off) says half of what the viewer reads on screen.
+    return quote_title(flat, whole_max_chars=100, accept=passes)
 
 
 def _is_whole_quote(title: Any, quote: Any) -> bool:
@@ -630,17 +707,34 @@ def _is_whole_quote(title: Any, quote: Any) -> bool:
     return bool(words) and words == unicode_words(_fold_marks(quote), min_length=1)
 
 
+def title_is_partial_quote(title: Any, quote: Any) -> bool:
+    """A title that is only a run of the quote's own words, when the whole quote would fit in a title.
+
+    "It's lonely because you used to be here." for "Christmas isn't lonely
+    because I'm alone. It's lonely because you used to be here." (82
+    characters): allowed as a variant, never ranked above the whole quote.
+    """
+
+    flat = re.sub(r"\s+", " ", _fold_marks(quote)).strip()
+    if not flat or len(flat) > 100:
+        return False
+    run = _quote_run(title, flat)
+    return run is not None and (run[1] - run[0]) < len(_quote_tokens(flat))
+
+
 def short_title_fit(title: Any, quote: Any, source: Any = "") -> int:
     """How well a quote Short's title carries the quote, 0-100. Deterministic.
 
-    A Short is found in the feed more than in search, so its titles are ranked
-    by hook, clarity and emotional fit: faithful to the quote's meaning (two of
-    its words are enough), keeping the feeling it names, voicing it or
-    speaking to the viewer, 30-70 characters. Words only the scene supplies
-    ("A rainy night walk"), "<keyword> quotes for ..." constructions, titles
-    that cut the quote or stop before its turn rank lower; one that reverses
-    it ranks lowest. The whole quote, or its punchline clause, is a full
-    title. Search phrases only break ties, in the caller.
+    This ranks a quote Short's own title candidates against each other; it
+    predicts nothing about views. A title scores for being faithful to the
+    quote's meaning (two of its words are enough), keeping the feeling it
+    names, and voicing it or speaking to the viewer. Words only the scene
+    supplies ("A rainy night walk"), "<keyword> quotes for ..."
+    constructions, titles that cut the quote or stop before its turn rank
+    lower; one that reverses it ranks lowest. Length earns nothing: YouTube
+    gives no title length target below its 100-character limit, and the old
+    30-70 band ranked half a quote above the whole one. A clause of a quote
+    that fits whole in a title ranks below the whole quote.
     """
 
     body = title_body(title)
@@ -658,8 +752,9 @@ def short_title_fit(title: Any, quote: Any, source: Any = "") -> int:
     score = 30 * min(quote_hits / 2, 1.0)
     score += 20 if not quote_feelings or quote_feelings & _feeling_keys(body) else 0
     score += 10 if _VOICE_RE.search(body) else 0
-    score += 20 if 30 <= len(body) <= 70 else 10 if 20 <= len(body) <= 80 else 0
+    score += 20  # every candidate; this share used to reward a 30-70 character length
     score += 0 if title_cuts_quote(body, quote) else 20
+    score -= 10 if title_is_partial_quote(body, quote) else 0
     score -= 15 * min(scene_hits, 2)
     score -= 25 if _keyword_quotes_title(body, quote) else 0
     score -= 20 if title_stops_before_payoff(body, quote) else 0
@@ -869,57 +964,402 @@ def _hashtag_length(hashtag: str) -> int:
     return len(words)
 
 
+# Topic hashtags quote viewers follow, by the words that name the topic. A live
+# December quote shipped only "#shorts #quotes", and quotes without a feeling
+# word got a hashtag coined from a tag ("#GradualDeparture",
+# "#DifficultYearReflection") that nobody follows. Longer patterns first.
+_MONTHS = r"january|february|april|june|july|september|october|november|december"
+_TOPIC_HASHTAGS = (
+    (r"new\s+years?(?:['’]s)?", "#newyear"),
+    (rf"(?:{_MONTHS})", None),  # the month's own hashtag, "#december"
+    (r"friend(?:s|ship)?", "#friendship"),
+    (r"break\s?ups?", "#breakup"),
+    (r"relationships?|partners?", "#relationship"),
+    (r"(?:grow(?:s|ing)?|grew|grown)\s+up", "#growingup"),
+    (r"(?:move[sd]?|moving)\s+on", "#movingon"),
+    (r"let(?:s|ting)?\s+(?:it\s+|them\s+|you\s+)?go", "#lettinggo"),
+    (r"self[\s-]?worth|(?:your|my|own)\s+worth|value[sd]?\s+(?:you|me)", "#selfworth"),
+    (r"self[\s-]?love", "#selflove"),
+    (r"lonel(?:y|ier|iest|iness)|alone", "#loneliness"),
+    (r"heal(?:s|ed|ing)?", "#healing"),
+    (r"miss(?:es|ed|ing)?", "#missingyou"),
+    (r"good-?byes?", "#goodbye"),
+    (r"famil(?:y|ies)", "#family"),
+    (r"mother|mom|mum", "#mother"),
+    (r"father|dad", "#father"),
+    (r"memor(?:y|ies)", "#memories"),
+    (r"overthink(?:s|ing)?", "#overthinking"),
+    (r"strength|strong(?:er)?|resilien(?:ce|t)", "#strength"),
+    (r"growth", "#selfgrowth"),
+    (r"hope", "#hope"),
+    (r"peace", "#peace"),
+    (r"trust", "#trust"),
+    (r"silen(?:ce|t)", "#silence"),
+    (r"lov(?:e[sd]?|ing)", "#love"),
+    (r"life", "#lifequotes"),
+)
+_TOPIC_HASHTAG_RE = [(re.compile(rf"(?<![\w'’])(?:{pattern})(?![\w'’])", re.IGNORECASE), hashtag)
+                     for pattern, hashtag in _TOPIC_HASHTAGS]
+# A time of year is the topic only when the quote names it: the narration's
+# "In January, they couldn't wait to see you" is no January quote.
+_QUOTE_ONLY_TOPICS = {"#newyear", None}
+# A feeling the text denies is not its topic ("I don't love you anymore",
+# "never said goodbye"); a topic stays one ("You can't heal in the same place
+# that broke you" is about healing).
+_DENIABLE_TOPICS = {"#love", "#missingyou", "#loneliness", "#hope", "#peace", "#strength", "#goodbye"}
+# A feeling is the video's topic only when the quote itself names it. The
+# script and the tags use the same words in passing: "I used to hope someone
+# would ask twice" put #hope on a quote about not being okay. A relation or
+# an occasion (#friendship, #family, #breakup) may still come from them.
+_FEELING_TOPICS = {
+    "#love", "#missingyou", "#loneliness", "#hope", "#peace", "#strength", "#goodbye", "#healing", "#trust",
+    "#silence", "#memories", "#selfworth", "#selflove", "#overthinking", "#selfgrowth", "#lifequotes",
+    "#movingon", "#lettinggo",
+}
+# Hashtags quote viewers follow, so a quote Short may carry them as written
+# even when they join two words ("#missingyou", "#newyear"). Any other joined
+# hashtag must be one viewers are seen typing (see focused_short_hashtags).
+ESTABLISHED_QUOTE_HASHTAGS = frozenset({
+    *(hashtag for _, hashtag in _FEELING_HASHTAGS),
+    *(hashtag for _, hashtag in _TOPIC_HASHTAGS if hashtag),
+    *(f"#{month}" for month in _MONTHS.split("|")),
+    "#brokenheart", "#lovehurts", "#selfrespect", "#motivation", "#lovequotes", "#sadlovequotes", "#gratitude",
+    "#positivevibes", "#attitude", "#tamilquotes", "#hindiquotes", "#shayari", "#positivity",
+    "#inspiration", "#discipline", "#mindset", "#success", "#selfcare", "#karma", "#faith", "#kindness",
+    "#happiness", "#goodvibes", "#lifequotes", "#deepquotes", "#sadquotes",
+})
+
+
+def topic_hashtag(*sources: Any) -> str:
+    """The established topic hashtag of the first topic the sources name and do not deny, or "".
+
+    Sources are read in order (the quote, then the package's subject tags,
+    then the creator's own script; a month or the new year only from the
+    first), and within one the earliest mention wins:
+    "December doesn't ask what you achieved" is #december, "I'm not scared of
+    the new year" #newyear, "Life doesn't get easier" #lifequotes. "I don't
+    love you anymore" names no love (_DENIABLE_TOPICS).
+    """
+
+    from win_engine.analysis.source_cues import denied_before
+
+    for position, source in enumerate(sources):
+        text = normalize_unicode(" ; ".join(str(item) for item in _listed(source)) if not isinstance(source, str)
+                                 else source).replace("’", "'")
+        found: list[tuple[int, str]] = []
+        for pattern, hashtag in _TOPIC_HASHTAG_RE:
+            if position and (hashtag in _QUOTE_ONLY_TOPICS or hashtag in _FEELING_TOPICS):
+                continue
+            for match in pattern.finditer(text):
+                if hashtag not in _DENIABLE_TOPICS or not denied_before(text[:match.start()]):
+                    found.append((match.start(), hashtag or f"#{match.group(0).casefold()}"))
+                    break
+        if found:
+            return min(found)[1]
+    return ""
+
+
+def _searched_words(searched: Iterable[str]) -> set[str]:
+    return {word.casefold() for phrase in _listed(searched) for word in unicode_words(phrase, min_length=1)}
+
+
+def _searched_labels(searched: Iterable[str]) -> set[str]:
+    """What viewers were seen typing, as a hashtag would spell it.
+
+    Each word of each suggestion, and each whole suggestion of up to four
+    words joined ("subway flooding" is "#subwayflooding"), with or without a
+    leading "how to", and without its last word: the tag rule's own measure
+    of "searched" is a suggestion that equals the phrase or adds one word to
+    it ("santa math problems" for "santa math"). A piece cut out of the
+    middle of a longer suggestion is not what anyone typed: "will you take"
+    out of "will you take the risk quotes".
+    """
+
+    labels: set[str] = set()
+    for phrase in _listed(searched):
+        words = [word.casefold() for word in unicode_words(phrase, min_length=1)]
+        labels.update(words)
+        subject = words[:]
+        while subject and subject[0] in _HASHTAG_LEADING_INTENT:
+            subject = subject[1:]
+        for run in (words, subject, words[:-1], subject[:-1]):
+            if 2 <= len(run) <= 4:
+                labels.add("".join(run))
+    return labels
+
+
+# Labels that say only "this is a Short" or name the platform. #shorts is the
+# one the owner keeps, last; the rest add nothing and took a visible slot.
+_FORMAT_HASHTAG_RE = re.compile(
+    r"(?:yt|youtube)?shorts?(?:feed|video|videos|viral|youtube|yt|clip|clips)?|(?:viral|trending|new|daily|best)shorts?"
+    r"|yt|youtube|shortvideos?|(?:yt|youtube)(?:video|videos|feed|viral)"
+)
+# Labels of a genre or a feeling that viewers follow as written. Read at
+# their words they look like a piece of a sentence ("what if", "did you
+# know", "you are not alone"), which is what the fragment rule refuses, so
+# they are checked first.
+ESTABLISHED_GENRE_HASHTAGS = frozenset({
+    "#whatif", "#whatifs", "#didyouknow", "#howitworks", "#howitsmade", "#onthisday", "#thisdayinhistory",
+    "#funfacts", "#funfact", "#factoftheday", "#todayilearned", "#foryou", "#foryoupage", "#behindthescenes",
+    "#beforeandafter", "#thenandnow", "#dayinthelife", "#storytime", "#lifehacks", "#lifehack", "#howto", "#diy",
+    "#pov", "#explained", "#mindblown", "#youarenotalone", "#iamenough", "#youareenough", "#youmatter",
+    "#itsokay", "#itsokaytonotbeokay", "#bekind", "#nevergiveup", "#keepgoing", "#noregrets", "#thisisus",
+    "#whoami", "#notetoself", "#realtalk", "#deepthoughts", "#quoteoftheday", "#thoughtoftheday",
+    "#wordsofwisdom", "#mentalhealth",
+})
+
+
+def _names_proper_noun(hashtag: Any, texts: Iterable[str], source_words: Iterable[str] = ()) -> bool:
+    """Whether a joined hashtag is a name the source writes with capitals: "Carl Jung", "Marina Beach", "New York".
+
+    Every word must start with a capital where the source has it, so a
+    sentence's first word does not make "Green tea" a name.
+    """
+
+    label = normalize_hashtag(str(hashtag or ""))
+    words = [word for word in _hashtag_words(label) if not word.isdigit()]
+    if len(words) < 2:
+        words = _split_on_source(label.lstrip("#"), list(source_words))
+    if len(words) < 2:
+        return False
+    # A name holds no grammar word: "Will You Take" and "People I Love" are a title's capitals.
+    if any(word.casefold() in _HASHTAG_EDGE_WORDS for word in words):
+        return False
+    # "New Year's Eve" is the name #newyearseve joins: an "s" may carry its apostrophe.
+    spelled = [re.escape(word[:-1]) + "['’]?s" if len(word) > 2 and word.casefold().endswith("s") else re.escape(word)
+               for word in words]
+    pattern = re.compile(r"(?<![\w'’])" + r"\s+".join(spelled) + r"(?:['’]s)?(?![\w])", re.IGNORECASE)
+    for text in texts:
+        flat = str(text or "")
+        for match in pattern.finditer(flat):
+            if not all(part[:1].isupper() for part in match.group(0).split()):
+                continue
+            # In a line written In Title Case every word has a capital and
+            # none is a name: some other word of the line must be in lower
+            # case (or the name stands alone, as in a quote's "- Carl Jung").
+            line_start = flat.rfind("\n", 0, match.start()) + 1
+            line_end = flat.find("\n", match.end())
+            others = re.findall(r"[^\W\d_]{3,}", flat[line_start:match.start()] + " " + flat[match.end():line_end if line_end >= 0 else len(flat)])
+            if not others or any(word[:1].islower() for word in others):
+                return True
+    return False
+
+
+# A hashtag is a label, not a piece of a sentence. These shipped:
+# #BeingMisunderstoodIs, #WillYouTake, #AboutChangingPerspective,
+# #TheEmotionalDualityOfSolitude. A label does not open or close on a grammar
+# word, and has no helping verb or subject pronoun inside it.
+_HASHTAG_VERB_WORDS = {
+    "is", "are", "was", "were", "will", "would", "can", "could", "should", "do", "does", "did",
+    "you", "i", "we", "they", "he", "she",
+}
+_HASHTAG_EDGE_WORDS = _HASHTAG_VERB_WORDS | {
+    "the", "a", "an", "of", "in", "for", "with", "at", "to", "on", "about", "from", "by", "into",
+    "and", "but", "or", "if", "so", "as", "than", "when", "why", "what", "how", "who", "it", "that", "this",
+}
+_HASHTAG_TRAILING_WORDS = _HASHTAG_EDGE_WORDS | {"my", "your", "our", "their", "his", "her", "not", "no", "very", "more", "most"}
+
+
+_APOSTROPHE_RE = re.compile(r"['’]")
+
+
+def _bare_word(word: Any) -> str:
+    """A source word without its possessive: "york's" names york."""
+
+    return _APOSTROPHE_RE.split(str(word).casefold(), maxsplit=1)[0]
+
+
+def _split_on_source(body: str, source_words: list[str]) -> list[str]:
+    """A lowercase hashtag as the run of source words it joins ("newyork" -> new, york), or [].
+
+    A word with an apostrophe joins either way: "york's" as "york" in
+    #newyork, "it's" as "its" in #itsokay, "year's" as "years" in #newyearseve.
+    """
+
+    target = body.casefold()
+    forms: list[tuple[str, str]] = []
+    for word in source_words:
+        low = str(word).casefold()
+        # Nearly every word has one spelling; only one with an apostrophe has two.
+        forms.append((_bare_word(low), _APOSTROPHE_RE.sub("", low)) if "'" in low or "’" in low else (low, low))
+    for start in range(len(forms)):
+        # Every way the words from here can be spelled so far, with the words used.
+        runs: list[tuple[str, list[str]]] = [("", [])]
+        for end in range(start, min(start + 5, len(forms))):
+            runs = [
+                (joined + form, [*used, form]) for joined, used in runs for form in dict.fromkeys(forms[end])
+                if form and target.startswith(joined + form)
+            ]
+            if not runs:
+                break
+            for joined, used in runs:
+                if joined == target:
+                    return used
+    return []
+
+
+def hashtag_fragment(hashtag: Any, source_words: Iterable[str] = ()) -> bool:
+    """Whether a hashtag is a piece of a sentence rather than a label.
+
+    Read at its capitals ("#WillYouTake"), or, for a lowercase hashtag, as
+    the source words it joins ("#beingmisunderstoodis"). A hashtag viewers
+    already follow ("#missingyou") is a label whatever words it joins.
+    """
+
+    label = normalize_hashtag(str(hashtag or ""))
+    if label.casefold() in ESTABLISHED_QUOTE_HASHTAGS or label.casefold() in ESTABLISHED_GENRE_HASHTAGS:
+        return False
+    words = [word.casefold() for word in _hashtag_words(label) if not word.isdigit()]
+    if len(words) == 1:
+        words = _split_on_source(words[0], list(source_words)) or words
+    if len(words) < 2:
+        return False
+    return (words[0] in _HASHTAG_EDGE_WORDS or words[-1] in _HASHTAG_TRAILING_WORDS
+            or any(word in _HASHTAG_VERB_WORDS for word in words))
+
+
+def hashtag_names_source(hashtag: Any, source_words: Iterable[str]) -> bool:
+    """Whether a hashtag names something the given words contain.
+
+    Every word of "#SubwayFlooding" must be there ("subway", "flooding" or
+    another form of it); a lowercase hashtag is one word of the source
+    ("#chennai") or a run of its words joined ("#newyork").
+    """
+
+    written = list(source_words)
+    listed = [_bare_word(word) for word in written]
+    if not listed:
+        return False
+    roots = {_quality_root(word) for word in listed}
+    words = [word.casefold() for word in _hashtag_words(normalize_hashtag(str(hashtag or ""))) if not word.isdigit()]
+    if not words:
+        return False
+    if len(words) == 1 and not _shares_root(words[0], roots):
+        # The words as written, so "it's okay" is found by #itsokay.
+        return bool(_split_on_source(words[0], written))
+    return all(word in _HASHTAG_CONNECTIVES or _shares_root(word, roots) for word in words)
+
+
 def focused_short_hashtags(
     tags: Iterable[str], casing: dict[str, str] | None = None, *, quote: Any = "", proposed: Iterable[str] = (),
+    context: Any = "", searched: Iterable[str] = (),
 ) -> list[str]:
-    """#shorts, then at most two hashtags viewers actually follow.
+    """At most two hashtags that name this video, then #shorts last.
 
-    For a quote Short that is #quotes and the quote's feeling (#heartbreak,
+    YouTube shows the first three hashtags by the title and does not need
+    #shorts to recognise a Short, so the specific ones lead and #shorts,
+    kept as the owner's habit, closes the list.
+
+    For a quote Short the two are #quotes and the quote's feeling (#heartbreak,
     #selfworth), or the writer's proposal when it is a real word. A compound
     coined from a tag ("#VulnerabilityHangover", "#HowToKnowIfSomeoneValuesYou")
     is one nobody follows: at most one compound is used, never longer than
     three words, and only when no established hashtag fills the slot.
+
+    A quote Short's hashtags are lowercase, and its second is always a real
+    topic: the quote's feeling, else a topic hashtag (topic_hashtag) read from
+    the quote, then ``tags``, then ``context`` (the creator's script), else
+    #lifequotes. A hashtag that joins two words is used only when it is
+    established (ESTABLISHED_QUOTE_HASHTAGS) or the joined word appears in
+    ``searched``, the search suggestions research observed: "#GradualDeparture"
+    built from the tag "gradual departure" is neither.
+
+    Any other Short gets the same care: a hashtag the writer proposed must
+    name something in ``context`` or the validated ``tags``; one built from a
+    tag must name something in ``context`` when the script is given; and a
+    piece of a sentence ("#WillYouTake", "#AboutChangingPerspective") is
+    never a hashtag (hashtag_fragment). On every Short a hashtag that joins
+    words is used only when it is established, seen in ``searched``, or a
+    name the script writes with capitals (#MarinaBeach): "#HolidayPhysics"
+    is none of these, and a single real topic word from the tags takes its
+    place (#santa). A format label other than #shorts (#ytshorts,
+    #shortsfeed) is never used.
     """
 
-    result = ["#shorts"]
+    result: list[str] = []
     compound_used = False
+    compound_refused = False
+    quote_text = normalize_unicode(quote)
+    # A quote Short's joined hashtag must be typed joined; any other Short's may be a search phrase.
+    typed = _searched_words(searched) if quote_text else _searched_labels(searched)
+    context_texts = [str(item) for item in _listed(context)] if not isinstance(context, str) else [context]
+    tag_list = [str(tag) for tag in _listed(tags)]
+    context_words = unicode_words(
+        " ".join(str(item) for item in _listed(context)) if not isinstance(context, str) else context, min_length=1,
+    )
+    quote_source_words = unicode_words(quote_text, min_length=1)
+    tag_words = [word for tag in tag_list for word in unicode_words(tag, min_length=1)]
 
-    def push(hashtag: str) -> None:
-        nonlocal compound_used
+    def push(hashtag: str, *, grounding: list[str] | None = None) -> None:
+        nonlocal compound_used, compound_refused
         hashtag = normalize_hashtag(hashtag)
         words = _hashtag_words(hashtag)
-        if not hashtag or not words or len(hashtag) > 30 or len(result) >= 3:
+        if not hashtag or not words or len(hashtag) > 30 or len(result) >= 2:
             return
-        if any(word.casefold() in _SHORT_HASHTAG_GENERIC for word in words):
+        if any(word.casefold() in _SHORT_HASHTAG_GENERIC for word in words) or _FORMAT_HASHTAG_RE.fullmatch(hashtag.casefold()[1:]):
             return
         length = _hashtag_length(hashtag)
         if length > 3 or (length > 1 and compound_used):
             return
+        if hashtag_fragment(hashtag, [*quote_source_words, *context_words]):
+            return
+        label = hashtag.casefold()
+        joined = length > 1 or len(_split_on_source(label[1:], [*quote_source_words, *context_words, *tag_words])) > 1
+        established = label in ESTABLISHED_QUOTE_HASHTAGS or label in ESTABLISHED_GENRE_HASHTAGS or label[1:] in typed
+        if quote_text:
+            hashtag = label
+            if length > 1 and not established:
+                return
+        else:
+            # A hashtag that joins words is one viewers follow or type, or a
+            # name the script itself writes; never one coined from a tag
+            # (#HolidayPhysics). With the search suggestions at hand that is
+            # checked against them; without them the words must at least be
+            # the script's own, not merely a tag's.
+            if joined and not established and not _names_proper_noun(hashtag, context_texts, context_words):
+                if typed or (context_words and not hashtag_names_source(hashtag, context_words)):
+                    compound_refused = True
+                    return
+            if grounding is not None and label[1:] not in typed and not hashtag_names_source(hashtag, grounding):
+                return
         if any(_hashtag_overlaps(hashtag, item) for item in result):
             return
         result.append(hashtag)
         compound_used = compound_used or length > 1
 
     proposals = [str(item) for item in _listed(proposed, split=True) if str(item or "").strip()]
-    quote_text = normalize_unicode(quote)
     if quote_text:
         push("#quotes")
         # A writer's proposal names a feeling the quote must carry: "#Heartbreak"
         # on "Didn't I deserve the bare minimum?" is a theme nobody chose.
-        quote_stems = {word[:4] for word in unicode_words(quote_text) if len(word) >= 3}
+        quote_words = unicode_words(quote_text)
+        quote_stems = {word[:4] for word in quote_words if len(word) >= 3}
+        quote_roots = {_quality_root(word) for word in quote_words}
         proposals = [
             item for item in proposals
             if any(word.casefold()[:4] in quote_stems for word in _hashtag_words(item) if len(word) >= 3)
+            # A run of lowercase letters reads as one word, so "#leaveslowly"
+            # passed as a real word on "they leave a little more every day".
+            # One a quote Short may use is established, typed, or the quote's own word.
+            and (normalize_hashtag(item).casefold() in ESTABLISHED_QUOTE_HASHTAGS
+                 or normalize_hashtag(item).casefold()[1:] in typed
+                 or _quality_root(normalize_hashtag(item)[1:]) in quote_roots)
         ]
+    # What a proposal may name: the creator's script and the validated tags.
+    # With neither given there is nothing to hold it against.
+    proposal_grounding = [*context_words, *tag_words] or None
     # The feeling the quote names first (#selfworth, #heartbreak), then a single
     # real word the writer proposed, then its compound, then one from a validated tag.
     push(feeling_hashtag(quote))
     for item in proposals:
         if _hashtag_length(item) == 1:
-            push(item)
+            push(item, grounding=proposal_grounding)
     for item in proposals:
-        push(item)
-    for tag in _listed(tags):
+        push(item, grounding=proposal_grounding)
+    if quote_text:
+        # A topic viewers follow before anything built from a tag's words.
+        push(topic_hashtag(quote_text, [tag for tag in tag_list if tag not in _PREFERRED_SHORT_TAGS], context))
+    for tag in tag_list:
         words = [word for word in re.findall(r"[A-Za-z0-9]+", str(tag)) if word.casefold() not in _SHORT_HASHTAG_GENERIC]
         while words and words[0].casefold() in _HASHTAG_LEADING_INTENT:
             words = words[1:]
@@ -932,8 +1372,68 @@ def focused_short_hashtags(
         if not content_words:
             continue
         words = [(casing or {}).get(word.casefold(), word) for word in words]
-        push("#" + "".join(word if word[:1].isupper() or word[:1].isdigit() else word[:1].upper() + word[1:] for word in words))
-    return result
+        # A tag is a search phrase; as a hashtag it must still name something
+        # the script says ("holiday physics" on a script with neither word does not).
+        push("#" + "".join(word if word[:1].isupper() or word[:1].isdigit() else word[:1].upper() + word[1:] for word in words),
+             grounding=context_words or None)
+    if quote_text:
+        # True of nearly every reflective quote, so only when nothing else named its topic.
+        push("#lifequotes")
+    elif compound_refused:
+        # A coined compound was refused: one real topic word stands in for
+        # it, the word most of the tags share that the script also says.
+        for word in _topic_words(tag_list, context_words):
+            push(f"#{word}", grounding=context_words or None)
+    return [*result, "#shorts"]
+
+
+# Words that are in many tags and name no topic.
+_NOT_A_TOPIC_WORD = {
+    "facts", "fact", "tips", "tip", "quotes", "quote", "videos", "review", "reviews", "explained", "guide",
+    "tutorial", "things", "ways", "best", "real", "new", "old", "long", "many", "much", "does", "what", "when",
+    "where", "which", "who", "why", "how", "after", "before", "without", "about", "life", "people", "really",
+    "status", "story", "stories", "reasons", "reason", "every", "never", "always", "still", "just", "like",
+    "billion", "million", "thousand", "hundred", "second", "seconds", "minute", "minutes", "hour", "hours",
+    "day", "days", "week", "weeks", "month", "months", "year", "years", "percent",
+}
+
+
+# Verbs, particles and pronouns that end or fill a tag and name no topic.
+_NOT_A_HASHTAG_WORD = frozenset({
+    "down", "out", "off", "over", "away", "back", "into", "onto", "through", "around", "again", "itself", "yourself",
+    "myself", "himself", "herself", "themselves", "ourselves", "way", "take", "takes", "took", "shut", "shuts", "make",
+    "makes", "made", "get", "gets", "got", "goes", "went", "gone", "put", "puts", "pull", "pulls", "start", "starts",
+    "stop", "stops", "keep", "keeps", "kept", "keeping", "look", "looks", "come", "comes", "came", "run", "runs", "ran",
+    "let", "lets", "turn", "turns", "give", "gives", "gave", "see", "sees", "saw", "say", "says", "said", "happen",
+    "happens", "become", "becomes", "became", "leave", "leaves", "left", "seem", "seems", "want", "wants", "need",
+    "needs", "know", "knows", "knew", "think", "thinks", "thought", "feel", "feels", "felt", "find", "finds", "found",
+    "collect", "collects", "seeps", "seep", "fail", "fails", "them", "they", "their", "there", "here", "then", "than",
+    "that", "these", "those", "some", "any", "all", "not", "could", "would",
+})
+
+
+def _topic_words(tags: Iterable[str], context_words: Iterable[str]) -> list[str]:
+    """Single words that name the video's topic: in the most tags, and said by the script (or by two tags)."""
+
+    counts: dict[str, int] = {}
+    heads: set[str] = set()
+    tags = [str(tag) for tag in tags]
+    for tag in tags:
+        words = list(dict.fromkeys(unicode_words(tag, min_length=3)))
+        heads.update(words[-1:])
+        for word in words:
+            if (word.isascii() and word.isalpha() and word not in _NOT_MEANINGFUL and word not in _NOT_A_TOPIC_WORD
+                    and word not in _HASHTAG_EDGE_WORDS and word not in _HASHTAG_LEADING_INTENT
+                    and word not in _SHORT_HASHTAG_GENERIC and word not in _NOT_A_HASHTAG_WORD
+                    and not word.endswith("ed")):
+                counts[word] = counts.get(word, 0) + 1
+    said = {_quality_root(_bare_word(word)) for word in context_words}
+    ranked = sorted(counts, key=lambda word: -counts[word])
+    # A word from the middle of one tag is as often its verb as its topic
+    # ("#shut" from "pumps shut down", "#take" from "plants take root"): the
+    # stand-in is the word a tag ends on, or one two tags share.
+    return [word for word in ranked
+            if (word in heads and _quality_root(word) in said) or counts[word] >= 2]
 
 
 def _hashtag_overlaps(left: str, right: str) -> bool:
@@ -955,6 +1455,259 @@ def _visible_emojis(value: Any) -> list[str]:
     return title_emojis(_EMOJI_PART_RE.sub("", normalize_unicode(value)))
 
 
+RULES_VERSION = "v3-2026-12"
+# The owner's fixed tags: on every Short, never scored, never dropped, exempt from every tag rule.
+FIXED_SHORTS_TAGS = ("yt", "shorts")
+# What a model review verdict becomes as an issue code.
+_REVIEW_CODES = {
+    "contradicted": "contradicts_source", "unsupported": "claim_not_in_source", "misleading": "misleading_framing",
+}
+_REVIEW_MESSAGES = {
+    "contradicts_source": "The model review found this contradicts the script",
+    "claim_not_in_source": "The model review found a claim here that the script does not make",
+    "misleading_framing": "The model review found this framing could mislead a viewer about the video",
+}
+# Codes that say the copy's meaning is wrong, as opposed to its format. They
+# fill sections.accuracy; every other title or description code is format.
+ACCURACY_CODES = frozenset({
+    *FIDELITY_CODES, *_REVIEW_CODES.values(), "factual_contradiction", "reversed_quote_meaning", "quote_fidelity",
+    "invented_timescale", "dropped_number", "unsupported_context", "unsupported_causal_claim",
+    "unsupported_permanence", "unsupported_action", "unsupported_instructional_framing", "invented_story_detail",
+    "invented_format", "invented_message_content", "invented_relationship_dynamic", "voice_over_contradiction",
+    "relationship_event", "invented_loss_event", "invented_outcome", "invented_evidence", "invented_relationship",
+    "invented_causality",
+})
+# YouTube's own limits (docs/YOUTUBE_SHORTS_GUIDANCE.md section 13A).
+_TITLE_MAX_CHARS = 100
+_DESCRIPTION_MAX_CHARS = 5000
+_TAGS_MAX_CHARS = 500
+_TAG_MAX_CHARS = 100
+_HASHTAGS_MAX = 60
+_ANY_HASHTAG_RE = re.compile(r"(?<![\w&])#[^\s#]+")
+
+
+def youtube_tag_length(tags: Iterable[str]) -> int:
+    """The length YouTube counts against its 500-character tag limit.
+
+    Each tag's characters, one for each separator between tags, and two more
+    for a tag that contains a space (YouTube stores it quoted). The count is
+    keyword_research's, the one the tag selector budgets with; it is imported
+    on use because that module imports this one.
+    """
+
+    from win_engine.analysis.keyword_research import youtube_tag_length as counted
+
+    return counted(tags)
+
+
+def _review_key(text: Any) -> str:
+    return " ".join(normalize_unicode(text).casefold().split())
+
+
+def _review_items(review: dict[str, Any] | None) -> dict[str, dict[str, dict[str, Any]]]:
+    """The review's items by kind and text.
+
+    When the same text was judged twice, a rejection wins over anything, and
+    an answer that cannot be used (see ``_review_reads``) wins over an
+    approval: the model contradicted itself, so the text was not read.
+    """
+
+    found: dict[str, dict[str, dict[str, Any]]] = {"title": {}, "description": {}, "thumbnail": {}}
+    for item in _listed(review.get("items")) if isinstance(review, dict) else []:
+        kind = item.get("kind") if isinstance(item, dict) else None
+        if not isinstance(kind, str) or kind not in found or not isinstance(item.get("text"), str):
+            continue
+        key = _review_key(item["text"])
+        if not key:
+            continue
+        known = found[kind].get(key)
+        if known is None or _review_rank(item) > _review_rank(known):
+            found[kind][key] = item
+    return found
+
+
+def _review_supported(item: dict[str, Any] | None) -> bool:
+    return bool(item) and str(item.get("verdict") or "").strip().lower() == "supported"
+
+
+def _review_rank(item: dict[str, Any]) -> int:
+    return 2 if _review_rejection(item) else 0 if _review_supported(item) else 1
+
+
+def _review_reads(item: dict[str, Any] | None) -> bool:
+    """Whether a review item is an answer: "supported", or a rejection that says why.
+
+    A rejection with no reason, an unknown verdict ("maybe", "rejected",
+    none at all) is no answer, and the text counts as not read. It used to
+    count as read, which let unchecked copy reach GREEN.
+    """
+
+    return _review_supported(item) or bool(_review_rejection(item))
+
+
+def _review_rejection(item: dict[str, Any] | None) -> tuple[str, str] | None:
+    """(code, sentence) when the review rejected the text and said why; a rejection without a reason is none."""
+
+    if not item:
+        return None
+    code = _REVIEW_CODES.get(str(item.get("verdict") or "").strip().lower())
+    reason = " ".join(normalize_unicode(item.get("reason")).split())[:300]
+    if not code or not reason:
+        return None
+    return code, f"{_REVIEW_MESSAGES[code]}: {reason}"
+
+
+def _review_extras(review: dict[str, Any] | None, key: str) -> list[tuple[str, str]]:
+    """(text, reason) for each tag or hashtag the review called irrelevant and said why."""
+
+    found: list[tuple[str, str]] = []
+    for entry in _listed(review.get(key)) if isinstance(review, dict) else []:
+        if not isinstance(entry, dict) or not isinstance(entry.get("text"), str):
+            continue
+        text = normalize_unicode(entry["text"])
+        reason = " ".join(normalize_unicode(entry.get("reason")).split())[:300] if isinstance(entry.get("reason"), str) else ""
+        if text and reason:
+            found.append((text, reason))
+    return found
+
+
+def label_breaks_restrictions(label: str, source: str, brief: dict[str, Any]) -> str:
+    """Why a tag or hashtag says what the creator's claim restrictions ban; "" when it does not."""
+
+    brief = brief if isinstance(brief, dict) else {}
+
+    if not label or not (normalize_unicode(brief.get("claim_restrictions")) or normalize_unicode(brief.get("content_constraints"))):
+        return ""
+    try:
+        findings = fidelity_findings(label, script=source, brief=brief, kind="title")
+    except Exception:  # a label check never costs the package
+        return ""
+    for finding in findings:
+        # A label is a topic, not a statement: only words the restrictions
+        # ban outright count. "subway flooding" states nothing as fact, so
+        # the rules that ask copy to hedge or to say "imaginary" do not read it.
+        message = " ".join(str(finding.get("message") or "").split())
+        if finding.get("code") == "restricted_claim" and "(the restrictions forbid" in message \
+                and "forbid a duration" not in message:
+            return message[:200]
+    return ""
+
+
+def _label_count(review: dict[str, Any], name: str) -> int:
+    labels = review.get("label_review")
+    value = labels.get(name) if isinstance(labels, dict) else None
+    return value if isinstance(value, int) and not isinstance(value, bool) and value > 0 else 0
+
+
+def _review_read_tag(review: dict[str, Any] | None, tag: str) -> bool:
+    """Whether a finished review read this tag: it was sent the tags and answered for them.
+
+    ``label_review`` counts the tags sent and the tags answered for. Every
+    tag sent must have an answer; when the review names the ones it left
+    unanswered (``tags_unjudged``), only those count as not read. ``review``
+    is None unless the review's status is "reviewed".
+    """
+
+    if not isinstance(review, dict):
+        return False
+    sent, judged = _label_count(review, "tags_sent"), _label_count(review, "tags_judged")
+    if not sent or not judged:
+        return False
+    labels = review.get("label_review")
+    unjudged = labels.get("tags_unjudged") if isinstance(labels, dict) else None
+    if isinstance(unjudged, (list, tuple, set)):
+        return tag not in {normalize_unicode(item).casefold().lstrip("#") for item in unjudged if isinstance(item, str)}
+    return judged >= sent
+
+
+def _probation_unread_reason(review: dict[str, Any] | None, status: str) -> str:
+    if not isinstance(review, dict):
+        return "no_review"
+    if status != "reviewed":
+        return str(review.get("reason") or "").strip() or "review_unavailable"
+    return "tags_not_sent" if not _label_count(review, "tags_sent") else "tags_not_judged"
+
+
+def _text_list(value: Any) -> list[str]:
+    """A list of texts, whatever was passed: one string is one text, and a number or a flag is none."""
+
+    if isinstance(value, str):
+        return [value]
+    if isinstance(value, (list, tuple, set, frozenset)):
+        return [item for item in value if isinstance(item, str)]
+    return []
+
+
+def _unquoted_sentence(count: int) -> str:
+    """What happened when the review agreed with copy and quoted no words of the script for it."""
+
+    one = count == 1
+    lines = "1 line" if one else f"{count} lines" if count else "some lines"
+    return (
+        f"The model review agreed with {lines} but quoted no words of your script that say so, so "
+        f"{'it counts' if one else 'they count'} as not verified: read {'it' if one else 'them'} against your "
+        "script yourself."
+    )
+
+
+# How a note on a dropped tag or hashtag begins, so the creator reads that the
+# label is gone from the package and then why.
+_REMOVED_PREFIX = "Removed from the package. "
+
+
+def _mark_removed_labels(warnings: list[dict[str, Any]], fixed_tags: set[str]) -> None:
+    """Say "removed" on every note whose tag or hashtag apply_quality_gate drops.
+
+    "Tag is not grounded in the supplied topic: x" read like advice about a
+    tag still in the list; the tag was already gone. Each such note gains the
+    same opening and ``removed: True``, whoever found the fault (a rule or
+    the model review). The notes are changed in place: other lists hold the
+    same objects. The fixed tags and #shorts are never dropped, so a note on
+    them is left as it is.
+    """
+
+    for item in warnings:
+        if not isinstance(item, dict) or item.get("removed"):
+            continue
+        tag_dropped = (item.get("field") == "tags" and item.get("code") in _DROPPED_TAG_CODES and item.get("tag")
+                       and str(item.get("tag")) not in fixed_tags)
+        hashtag_dropped = (item.get("field") == "hashtags" and item.get("hashtag")
+                           and str(item.get("hashtag")).casefold() != "#shorts")
+        if tag_dropped or hashtag_dropped:
+            item["removed"] = True
+            message = str(item.get("message") or "")
+            if not message.startswith(_REMOVED_PREFIX):
+                item["message"] = _REMOVED_PREFIX + message
+
+
+def _summary_sentence(verdict: str, issues: list[dict[str, Any]], limiting: list[dict[str, Any]],
+                      accuracy: dict[str, Any]) -> str:
+    """One sentence a creator can read. It says what was checked, and never anything about reach."""
+
+    reach = "This says nothing about reach."
+    if verdict == "RED":
+        # The first problem in its own words, without the detail in brackets.
+        first = re.sub(r"\s*\([^()]*\)\s*$", "", str((issues[0] if issues else {}).get("message") or "A problem was found"))
+        more = f" {len(issues) - 1} more problem(s) are listed with it." if len(issues) > 1 else ""
+        return f"Not ready to upload: {first.rstrip('.')}.{more} {reach}"
+    if accuracy.get("status") != "verified" and any(item.get("code") == "claims_not_verified" for item in limiting):
+        others = [item for item in limiting if item.get("code") != "claims_not_verified"]
+        extra = f" {len(others)} other point(s) need a look." if others else ""
+        if accuracy.get("not_verified_reason") == "supported_without_evidence":
+            # The review ran and agreed; it did not show its evidence.
+            count = len([item for item in accuracy.get("accepted_without_evidence") or [] if isinstance(item, dict)])
+            return f"No rule is broken. {_unquoted_sentence(count)}{extra} {reach}"
+        return ("No rule is broken, but the wording could not be checked against your script, "
+                f"so read the titles and description against it yourself.{extra} {reach}")
+    if verdict == "YELLOW":
+        first = str((limiting[0] if limiting else {}).get("message") or "one point needs a look").rstrip(".")
+        return f"Usable, with something to look at first: {first}. {reach}"
+    if accuracy.get("status") == "verified":
+        return f"Accurate to your script and within YouTube's rules. {reach}"
+    return (f"No broken rule and no mismatch with your script was found by the built-in checks; "
+            f"the model review has not read this copy. {reach}")
+
+
 def evaluate_package_quality(
     package: dict[str, Any],
     *,
@@ -967,10 +1720,40 @@ def evaluate_package_quality(
     tag_evidence: dict[str, Any] | None = None,
     competitor_titles: Iterable[str] | None = None,
     enforce_final_tag_rules: bool = True,
+    fidelity_review: dict[str, Any] | None = None,
+    thumbnail_texts: list[str] | None = None,
+    final: bool = False,
+    previously_rejected: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
-    """Return a structured, deterministic quality decision for one package."""
+    """Return a structured, deterministic quality decision for one package.
 
-    brief = creator_brief or {}
+    The verdict means one thing: the copy is accurate to the creator's
+    script, breaks no YouTube rule and is formatted correctly. It never
+    implies reach. ``fidelity_review`` is the model review of the final copy
+    (llm.fidelity_judge); its verdicts are applied whatever its status.
+    ``thumbnail_texts`` are the final thumbnail lines. ``final`` marks the
+    last gate of a request: only there does copy the review did not read keep
+    the verdict from GREEN (``claims_not_verified``). Only a quote Short's
+    exact quote, as the whole title, description or thumbnail line, needs no
+    review; a sentence copied from the script is read like any other copy.
+
+    ``previously_rejected`` are rows (kind, text, code, reason) an earlier
+    gate of the same request refused and the pipeline has since replaced, a
+    thumbnail line for instance. They are listed in
+    ``sections.accuracy.rejected`` marked ``replaced`` so the creator still
+    sees them, and decide nothing. The result's ``stage`` is "final" or
+    "intermediate": an intermediate result is a format-and-rules reading, not
+    the package's verdict.
+
+    Wrong container types never raise: they are read as empty.
+    """
+
+    package = package if isinstance(package, dict) else {}
+    brief = creator_brief if isinstance(creator_brief, dict) else {}
+    tag_evidence = tag_evidence if isinstance(tag_evidence, dict) else None
+    fidelity_review = fidelity_review if isinstance(fidelity_review, dict) else None
+    if thumbnail_texts is not None:
+        thumbnail_texts = _text_list(thumbnail_texts)
     source = normalize_unicode(script or brief.get("content"))
     exact_quote = source_quote(source, brief)
     is_short = is_short_content(source, brief)
@@ -982,6 +1765,46 @@ def evaluate_package_quality(
     emoji_recommended = is_short and bool(feeling_words(exact_quote or source))
     quote_feelings = _feeling_keys(exact_quote or source)
     requested_language = normalize_unicode(language).casefold() or "english"
+    # The phrase rules read English; other languages are left to the model review.
+    rules_read_source = requested_language not in {"tamil", "tanglish", "hindi"}
+    # Word overlap compares like with like. A Tamil-script script shares no
+    # word with honest English copy, whatever language was asked for: that is
+    # "not measured", never a failure.
+    source_letters = [char for char in claim_source_text(source, brief) if char.isalpha()]
+    source_is_latin = not source_letters or sum(1 for char in source_letters if char.isascii()) / len(source_letters) >= 0.5
+    overlap_supported = rules_read_source and source_is_latin
+    # Whether the phrase rules actually read this source (they return nothing for a non-English one).
+    rules_did_read = rules_read_source and rules_can_read(source, brief)
+    quote_short = bool(exact_quote and is_short)
+    review_items = _review_items(fidelity_review)
+    # A review that did not run to the end ("unavailable", "skipped", no
+    # status) still has its rejections applied, but its approvals read nothing.
+    review_status = str(fidelity_review.get("status") or "").strip().lower() if fidelity_review else ""
+    review_ran = review_status == "reviewed"
+    accuracy_rejected: list[dict[str, str]] = []
+    unquoted: list[dict[str, str]] = []
+    unread: list[dict[str, str]] = []
+
+    def note_reading(kind: str, text: str, item: dict[str, Any] | None, *, verbatim_of: str | None = None) -> None:
+        """Record how accepted copy was read: by the review with quoted evidence, or as the creator's exact quote.
+
+        Only a quote Short's exact quote, whole, needs no reader. A sentence
+        lifted from the script is not its meaning: "Sharks never get cancer
+        and their cartilage can cure yours." opens a script that goes on "It
+        is false.", and as a description it shipped GREEN with no reader.
+        Every other line, the script's own sentences included, needs the
+        review's answer like any other copy.
+        """
+
+        if quote_short and _is_whole_quote(text if verbatim_of is None else verbatim_of, exact_quote):
+            return
+        if not review_ran or not _review_reads(item):
+            # No answer for this text, or one that cannot be used.
+            unread.append({"kind": kind, "text": text,
+                           "note": "answer unusable" if item and review_ran else "not reviewed"})
+        elif _review_supported(item) and item.get("span_verified") is not True:
+            # "Supported" on the model's word alone: it quoted nothing the script says.
+            unquoted.append({"kind": kind, "text": text, "note": "accepted, evidence not quoted"})
 
     title_values = [package.get("title"), *_listed(package.get("variants"))]
     titles = _unique([normalize_unicode(item) for item in title_values if normalize_unicode(item)])
@@ -993,6 +1816,8 @@ def evaluate_package_quality(
     warnings: list[dict[str, Any]] = []
     accepted: list[dict[str, Any]] = []
     rejected: list[dict[str, Any]] = []
+    words_of_source = _source_word_sets(source, brief)
+    video_seconds = _stated_seconds(brief)
 
     for index, title in enumerate(titles):
         reasons: list[dict[str, Any]] = []
@@ -1004,8 +1829,12 @@ def evaluate_package_quality(
             reasons.append(_issue("duplicate_shorts_title_hashtag", "title", "The title contains #shorts more than once.", index=index))
         elif not is_short and shorts_count:
             reasons.append(_issue("unexpected_shorts_title_hashtag", "title", "A non-Short title must not be labelled #shorts.", index=index))
-        if len(title) > 100:
+        if len(title) > _TITLE_MAX_CHARS:
             reasons.append(_issue("title_too_long", "title", "The upload-ready title exceeds YouTube's 100-character limit.", index=index))
+        # The pipeline rewrites < and > to their lookalikes after its earlier
+        # gates, so only the copy that ships (the final gate) is held to this.
+        if final and ("<" in title or ">" in title):
+            reasons.append(_issue("invalid_title_characters", "title", "YouTube does not allow < or > in a title.", index=index))
         if len(emojis) > 2:
             reasons.append(_issue("excessive_title_emojis", "title", "Use no more than two relevant emojis in a title.", index=index))
         if any(left == right for left, right in pairwise(emojis)):
@@ -1021,11 +1850,22 @@ def evaluate_package_quality(
             reasons.append(_issue("generic_template", "title", "Title uses a repeatedly generic template.", index=index))
         reasons.extend(_title_usefulness_issues(
             title, source, brief, non_instructional, competitors, index=index,
-            source_overlap_supported=requested_language not in {"tamil", "tanglish", "hindi"},
-            feelings=quote_feelings,
+            source_overlap_supported=overlap_supported,
+            feelings=quote_feelings, words_of_source=words_of_source,
         ))
+        if quote_short and any(item["code"] == "title_not_source_specific" for item in reasons):
+            # A paraphrase of a quote may share no word with it ("The hardest
+            # person to forgive is yourself"). Word overlap cannot tell that
+            # from an unrelated title, so it is not refused here: it is marked
+            # for the model review, which reads meaning.
+            reasons = [item for item in reasons if item["code"] != "title_not_source_specific"]
+            warnings.append(_issue(
+                "title_paraphrase_unanchored", "title",
+                "This title shares no word with the quote; only the model review can say whether it carries its meaning.",
+                severity="info", index=index, title=title,
+            ))
         reasons.extend(title_fluency_issues(title, index=index, quote=exact_quote))
-        reasons.extend(title_duration_issues(title, source, index=index))
+        reasons.extend(title_duration_issues(title, source, index=index, duration_seconds=video_seconds))
         unsupported = _unsupported_claims(title, source)
         reasons.extend(_issue(code, "title", "Title introduces a claim not supported by the creator source.", index=index) for code in unsupported)
         if non_instructional and has_unsupported_instructional_framing(title, source):
@@ -1045,19 +1885,84 @@ def evaluate_package_quality(
         # A one-word quote ("Breathe.") is its own complete title.
         if len(unicode_words(title)) < 2 and not (exact_quote and _is_whole_quote(title, exact_quote)):
             reasons.append(_issue("title_too_vague", "title", "Title does not contain enough meaningful text.", index=index))
+        # Meaning, which word overlap cannot see: the local phrase rules on
+        # every gate call, then the model review's verdict when there is one.
+        if rules_read_source:
+            for finding in fidelity_findings(title_body(title), script=source, brief=brief, kind="title"):
+                reasons.append(_issue(finding["code"], "title", finding["message"], index=index, checked_by="rules"))
+        reviewed = _first_answer(review_items["title"], _review_key(title), _review_key(title_body(title)))
+        rejection = _review_rejection(reviewed)
+        if rejection:
+            reasons.append(_issue(rejection[0], "title", rejection[1], index=index, checked_by="model"))
+        accuracy_rejected.extend(
+            {"kind": "title", "text": title, "code": reason["code"], "reason": reason["message"]}
+            for reason in reasons if reason["code"] in ACCURACY_CODES
+        )
         if reasons:
             rejected.append({"title": title, "issues": reasons})
         else:
+            note_reading("title", title, reviewed, verbatim_of=title_body(title))
             accepted.append({
                 "title": title,
                 "mechanism": candidate_mechanism(title),
                 "source": "generated_suggestion",
             })
 
+    raw_description = normalize_unicode(package.get("description"))
     description = description_prose(package.get("description"))
+    chapter_labels = description_chapter_labels(raw_description)
+    # The review item may be written against the whole description or its
+    # prose. Only the first has the chapter lines, so only it reads them.
+    whole_keys = [_review_key(raw_description), _review_key(description_review_text(raw_description))]
+    reviewed_description = _first_answer(review_items["description"], *whole_keys)
+    chapters_reviewed = reviewed_description is not None or not chapter_labels
+    if reviewed_description is None:
+        reviewed_description = _first_answer(
+            review_items["description"], _review_key(description),
+            # The prose and the chapters, without the hashtag line.
+            _review_key("\n".join(line for line in raw_description.splitlines()
+                                  if not re.fullmatch(r"\s*(?:#[^\s#]+\s*)+", line))),
+        )
+    if len(raw_description) > _DESCRIPTION_MAX_CHARS:
+        issues.append(_issue(
+            "description_too_long", "description",
+            f"The description has {len(raw_description)} characters; YouTube's limit is 5,000.",
+        ))
+    if final and ("<" in raw_description or ">" in raw_description):
+        issues.append(_issue("invalid_description_characters", "description", "YouTube does not allow < or > in a description."))
+    # YouTube counts every hashtag in the title and the description, repeats
+    # included, and above 60 ignores them all. The title is the one that
+    # ships (the lead accepted title, not a refused candidate), and the
+    # package's own hashtags count too: they are pasted under the description
+    # when it does not carry them yet.
+    shipped_title = str((accepted[0] if accepted else {}).get("title") or (titles[0] if titles else ""))
+    # (text_tokens.written_hashtags is the one count, shared with the public video check.)
+    in_description = [item.casefold() for item in written_hashtags(raw_description)]
+    still_to_paste = [item.casefold() for item in written_hashtags(
+        " ".join(normalize_unicode(item) for item in _listed(package.get("hashtags"), split=True) if isinstance(item, str)))]
+    for item in in_description:
+        if item in still_to_paste:
+            still_to_paste.remove(item)
+    hashtag_total = len(in_description) + len(written_hashtags(shipped_title)) + len(still_to_paste)
+    if hashtag_total > _HASHTAGS_MAX:
+        issues.append(_issue(
+            "too_many_hashtags", "hashtags",
+            f"The title and description carry {hashtag_total} hashtags; above 60 YouTube ignores every one of them.",
+        ))
     if not description:
         issues.append(_issue("missing_description", "description", "Description is empty."))
     else:
+        if rules_read_source:
+            found_codes: set[str] = set()
+            # The chapter lines are copy too: each is read like a sentence of the description.
+            for part in (description, *chapter_labels):
+                for finding in fidelity_findings(part, script=source, brief=brief, kind="description"):
+                    if finding["code"] not in found_codes:
+                        found_codes.add(finding["code"])
+                        issues.append(_issue(finding["code"], "description", finding["message"], checked_by="rules"))
+        rejection = _review_rejection(reviewed_description)
+        if rejection:
+            issues.append(_issue(rejection[0], "description", rejection[1], checked_by="model"))
         if re.search(r"(?i)\ba\s+(?:one|a|an|the)\s+(?:person|man|woman|boy|girl)\b", description):
             issues.append(_issue("broken_description_grammar", "description", "Description contains a duplicated article or production-note fragment."))
         # "it's" and "it’s" are one quote to a reader (see _fold_marks).
@@ -1079,10 +1984,11 @@ def evaluate_package_quality(
             ))
         issues.extend(_description_usefulness_issues(
             description, source, brief, non_instructional,
-            source_overlap_supported=requested_language not in {"tamil", "tanglish", "hindi"},
+            source_overlap_supported=overlap_supported,
             feelings=quote_feelings,
             # A short quote ("Keep going.") is a short description, not a vague one.
             carries_quote=bool(exact_quote and is_short and _carries_quote(description, exact_quote)),
+            words_of_source=words_of_source,
         ))
         # The quote's own words ("listen to your heart") claim no narration.
         own_copy = normalized_description.replace(exact_quote_text, " ") if exact_quote_text else normalized_description
@@ -1102,8 +2008,49 @@ def evaluate_package_quality(
     # Tags play a minimal role in discovery (support.google.com/youtube/answer/146402)
     # and are advisory here: a bad tag is reported with its text and dropped
     # by apply_quality_gate, never a reason to repair or replace the package.
-    tags = _unique([normalize_unicode(tag).casefold().lstrip("#") for tag in _listed(package.get("tags"))])
+    listed_tags = [normalize_unicode(tag).casefold().lstrip("#") for tag in _listed(package.get("tags"))]
+    listed_tags = [tag for tag in listed_tags if tag]
+    tags = _unique(listed_tags)
+    # The owner's fixed tags are on every Short and answer to no tag rule.
+    fixed_tags = [tag for tag in FIXED_SHORTS_TAGS if is_short and tag in listed_tags]
+    fixed_tags_checked = bool(is_short and enforce_final_tag_rules)
+    if fixed_tags_checked and len(fixed_tags) < len(FIXED_SHORTS_TAGS):
+        missing = [tag for tag in FIXED_SHORTS_TAGS if tag not in fixed_tags]
+        issues.append(_issue(
+            "missing_fixed_shorts_tags", "tags",
+            f"Every Short carries the fixed tags yt and shorts; missing: {', '.join(missing)}.",
+        ))
+    # YouTube's own tag limits; a tag that breaks one is silently dropped by
+    # YouTube, so it is dropped here and said.
+    seen_tags: set[str] = set()
+    for tag in listed_tags:
+        if tag in seen_tags and not any(item.get("code") == "duplicate_tag" and item.get("tag") == tag for item in warnings):
+            warnings.append(_tag_note("duplicate_tag", f"Tag appears more than once; YouTube keeps one: {tag}", tag=tag))
+        seen_tags.add(tag)
+    for tag in dict.fromkeys(listed_tags):
+        if len(tag) < 2:
+            warnings.append(_tag_note("tag_too_short", f"YouTube drops a one-character tag: {tag}", tag=tag))
+    if fixed_tags and listed_tags[-len(fixed_tags):] != fixed_tags:
+        # apply_quality_gate puts them back at the end, in this order.
+        warnings.append(_issue(
+            "fixed_tags_not_last", "tags", "The fixed tags yt and shorts close the tag list; they are moved to the end.",
+            severity="info",
+        ))
+    running: list[str] = list(fixed_tags)
     for tag in tags:
+        if tag in fixed_tags:
+            continue
+        if len(tag) > _TAG_MAX_CHARS:
+            warnings.append(_tag_note("tag_too_long", f"YouTube drops a tag over 100 characters: {tag[:40]}...", tag=tag))
+        elif youtube_tag_length([*running, tag]) > _TAGS_MAX_CHARS:
+            warnings.append(_tag_note(
+                "tags_over_500_characters", f"Tags together exceed YouTube's 500 characters, so this one is left out: {tag}", tag=tag,
+            ))
+        else:
+            running.append(tag)
+    for tag in tags:
+        if tag in fixed_tags:
+            continue
         if len(unicode_words(tag)) > 8 or "," in tag:
             warnings.append(_tag_note("tag_list_contamination", f"Tag is not one focused phrase: {tag}", tag=tag))
         if non_instructional and has_unsupported_instructional_framing(tag, source):
@@ -1137,25 +2084,86 @@ def evaluate_package_quality(
         *(normalize_unicode(brief.get(field)) for field in ("content", "exact_quote", "on_screen_text", "topic")),
     ])
 
+    source_token_roots = {_quality_root(word) for word in source_tokens if len(word) > 2}
+
     def _tag_has_grounding(tag: str) -> bool:
         tag_words = set(unicode_words(tag))
         if tag_words & source_tokens:
+            return True
+        # Another form of a source word grounds a tag as it grounds a title:
+        # "childhood friends" for "his friend", "lost friendship", "hiding
+        # your feelings" for "hide how you feel".
+        if any(_shares_root(word, source_token_roots) for word in tag_words
+               if len(word) > 3 and word not in _NOT_MEANINGFUL):
             return True
         if any(phonetic_match(word, source_phonetic_keys) for word in tag_words):
             return True
         row = selected_tag_evidence.get(normalize_unicode(tag).casefold())
         return bool(row and int(row.get("source_support_score") or 0) >= 70)
 
+    # Tags on probation (keyword_research.select_final_tags): fitting topic
+    # phrases that share too few words with the script. Word overlap is not
+    # their judge, so the overlap rules below leave them alone at every gate;
+    # the final gate ships one only when the model review read it.
+    probation_tags = [
+        tag for tag in tags
+        if tag not in FIXED_SHORTS_TAGS and tag not in _GENERIC_FORMAT_TAGS
+        and (selected_tag_evidence.get(tag) or {}).get("probation") is True
+    ]
     for tag in tags:
-        if tag not in _GENERIC_FORMAT_TAGS and not _tag_has_grounding(tag):
+        if tag not in _GENERIC_FORMAT_TAGS and tag not in probation_tags and not _tag_has_grounding(tag):
             warnings.append(_tag_note("unrelated_tag", f"Tag is not grounded in the supplied topic: {tag}", tag=tag))
     if enforce_final_tag_rules:
-        warnings.extend(_tag_provenance_issues(tags, tag_evidence))
+        warnings.extend(_tag_provenance_issues(
+            [tag for tag in tags if tag not in fixed_tags], tag_evidence, on_probation=set(probation_tags)))
+    # Tags the model review called irrelevant, with its reason. The fixed
+    # tags are the owner's and are never dropped this way, whatever it says.
+    for text, reason in _review_extras(fidelity_review, "irrelevant_tags"):
+        key = text.casefold().lstrip("#")
+        if key in tags and key not in FIXED_SHORTS_TAGS and not any(
+                item.get("code") == "irrelevant_tag" and item.get("tag") == key for item in warnings):
+            warnings.append({**_tag_note(
+                "irrelevant_tag", f"The model review found this tag does not fit the video: {key} ({reason})", tag=key,
+            ), "reason": reason, "checked_by": "model"})
+    # The creator's own restrictions bind the labels like any other copy:
+    # "cure diabetes naturally" shipped as a tag beside "Never say it cures
+    # or treats diabetes." No tag rule read the restrictions.
+    restricted_tags: set[str] = set()
+    for tag in tags:
+        if tag in FIXED_SHORTS_TAGS or tag in _GENERIC_FORMAT_TAGS:
+            continue
+        broken = label_breaks_restrictions(tag, source, brief)
+        if broken:
+            restricted_tags.add(tag)
+            warnings.append({**_tag_note(
+                "restricted_tag", f"This tag does what your claim restrictions forbid: {tag} ({broken})", tag=tag,
+            ), "reason": broken, "checked_by": "rules"})
+    # A probation tag ships only when this is the final gate and the model
+    # review read the tags and did not call it irrelevant. No review, a
+    # review that did not finish, or tags it was not sent or did not answer
+    # for: the tag was never read by anyone, and it goes. Earlier gates decide
+    # nothing about it, so it reaches the review.
+    probation_kept: set[str] = set()
+    if probation_tags:
+        already_dropped = {item.get("tag") for item in warnings
+                           if item.get("field") == "tags" and item.get("code") in _DROPPED_TAG_CODES}
+        for tag in probation_tags:
+            if tag in already_dropped:
+                continue
+            if not final or _review_read_tag(fidelity_review if review_ran else None, tag):
+                probation_kept.add(tag)
+                continue
+            warnings.append({**_tag_note(
+                "probation_tag_not_reviewed",
+                "This tag shares few words with the script and was kept only for the model review to judge; "
+                f"the review did not read it, so it is not shipped: {tag}", tag=tag,
+            ), "reason": _probation_unread_reason(fidelity_review, review_status)})
     # What is left once the noted tags are dropped (apply_quality_gate).
     dropped_tags = {item.get("tag") for item in warnings if item.get("field") == "tags" and item.get("code") in _DROPPED_TAG_CODES}
     contextual_tags = [
         tag for tag in tags
-        if tag not in _GENERIC_FORMAT_TAGS and tag not in dropped_tags and _tag_has_grounding(tag)
+        if tag not in _GENERIC_FORMAT_TAGS and tag not in dropped_tags
+        and (_tag_has_grounding(tag) or (final and tag in probation_kept))
     ]
     if tags and not contextual_tags:
         # Sparse, not unsafe: the package is usable, but not a GREEN one.
@@ -1185,7 +2193,88 @@ def evaluate_package_quality(
         warnings.append(_issue("excessive_hashtags", "hashtags", "Use no more than three focused hashtags.", severity="warning"))
     # A Short's hashtags are labels viewers follow (focused_short_hashtags).
     hashtag_word_limit = 3 if is_short else 4
-    for hashtag in hashtags:
+    if is_short and "shorts" in normalized_hashtags and normalized_hashtags[-1] != "shorts":
+        warnings.append(_issue(
+            "shorts_hashtag_not_last", "hashtags",
+            "YouTube shows the first three hashtags by the title, so the ones that name the video go first and #shorts last.",
+            severity="info",
+        ))
+    # What a Short's hashtag may name: the copy, the script and the tags
+    # chosen from them (guidance 13 B4), or a phrase viewers were seen typing.
+    hashtag_source_words = unicode_words(" ".join([
+        *titles, description, source, tag_context_text(tag_context), " ; ".join(tags),
+        *(normalize_unicode(brief.get(field)) for field in ("content", "topic", "exact_quote", "on_screen_text",
+                                                            "viewer_promise", "unique_angle", "factual_claims")),
+    ]), min_length=1) if is_short else []
+    demand = tag_evidence.get("search_demand") if tag_evidence else None
+    suggestions = demand.get("suggestions") if isinstance(demand, dict) else None
+    typed_labels = _searched_labels(
+        phrase for rows in suggestions.values() for phrase in _listed(rows) if isinstance(phrase, str)
+    ) if is_short and isinstance(suggestions, dict) else set()
+    typed_words = _searched_words(
+        phrase for rows in suggestions.values() for phrase in _listed(rows) if isinstance(phrase, str)
+    ) if is_short and isinstance(suggestions, dict) else set()
+    # Whether what viewers type is known at all: with no suggestions there is nothing to hold a coined hashtag against.
+    typing_known = isinstance(suggestions, dict) and bool(suggestions)
+    # Only what the creator wrote: a generated topic line is often In Title Case.
+    name_texts = [source, *(normalize_unicode(brief.get(field)) for field in (
+        "content", "exact_quote", "on_screen_text", "unique_angle", "factual_claims", "proof",
+    ))] if is_short else []
+    hypothetical_copy = is_short and (
+        source_is_hypothetical(source, brief) or "what if" in " ".join(hashtag_source_words))
+    # The hashtag lines of the description are hashtags too: read by the same rules.
+    in_description_only = [item for item in description_hashtags(raw_description)
+                           if item.casefold() not in {tag.casefold() for tag in hashtags}]
+    for hashtag in [*hashtags, *dict.fromkeys(in_description_only)]:
+        label = normalize_hashtag(hashtag).casefold()
+        if is_short and label and label != "#shorts" and _FORMAT_HASHTAG_RE.fullmatch(label[1:]):
+            # #ytshorts, #shortsfeed, #youtubeshorts say only "this is a Short", which #shorts already says.
+            warnings.append(_issue(
+                "format_hashtag", "hashtags",
+                f"A format label names nothing in the video; #shorts is the only one kept: {hashtag}",
+                severity="warning", hashtag=hashtag,
+            ))
+        elif is_short and label and label.lstrip("#") not in _SHORT_HASHTAG_GENERIC:
+            joined = _hashtag_length(hashtag) > 1 or len(_split_on_source(label[1:], hashtag_source_words)) > 1
+            genre = label in ESTABLISHED_GENRE_HASHTAGS and (label not in {"#whatif", "#whatifs"} or hypothetical_copy)
+            # A search phrase is evidence for another Short's label (#subwayflooding
+            # for "subway flooding"); a quote Short's joined hashtag must be one
+            # viewers type as a hashtag, joined, as it always had to be.
+            typed = label[1:] in (typed_words if exact_quote else typed_labels)
+            known = (
+                genre or label in ESTABLISHED_QUOTE_HASHTAGS
+                or (exact_quote and label in {"#quotes", "#quote"})
+                # A person or a place the script names is a label of its own: #CarlJung, #marinabeach, #newyork.
+                or (joined and _names_proper_noun(hashtag, name_texts, hashtag_source_words))
+                # The quote niche's own pattern, one source word and "quotes": #lonelyquotes beside #sadquotes.
+                or (exact_quote and label.endswith("quotes") and len(label) > 8 and _hashtag_length(hashtag) == 1
+                    and hashtag_names_source(label[:-6], hashtag_source_words))
+            )
+            if known:
+                pass
+            elif hashtag_fragment(hashtag, hashtag_source_words):
+                warnings.append(_issue(
+                    "hashtag_fragment", "hashtags",
+                    f"A hashtag is a label, not a piece of a sentence: {hashtag}", severity="warning", hashtag=hashtag,
+                ))
+            elif typed:
+                pass
+            elif rules_read_source and hashtag.isascii() and joined and (exact_quote or typing_known):
+                # A hashtag that joins words is one viewers already follow or
+                # type, never one coined from a tag (#GradualDeparture,
+                # #HolidayPhysics). On a quote Short always; on any other
+                # Short when the search suggestions are there to check.
+                warnings.append(_issue(
+                    "hashtag_not_established", "hashtags",
+                    f"A hashtag that joins words is kept only when viewers already follow or type it: {hashtag}",
+                    severity="warning", hashtag=hashtag,
+                ))
+            elif rules_read_source and hashtag.isascii() and not hashtag_names_source(hashtag, hashtag_source_words):
+                warnings.append(_issue(
+                    "hashtag_not_in_source", "hashtags",
+                    f"A hashtag must name something in the title, description or script: {hashtag}",
+                    severity="warning", hashtag=hashtag,
+                ))
         if non_instructional and has_unsupported_instructional_framing(hashtag, source):
             warnings.append(_issue(
                 "unsupported_instructional_framing", "hashtags",
@@ -1196,6 +2285,49 @@ def evaluate_package_quality(
                 "hashtag_too_long", "hashtags",
                 f"A hashtag is a short label viewers follow, never a coined phrase of more than {hashtag_word_limit} words: {hashtag}",
                 severity="warning", hashtag=hashtag,
+            ))
+    # Hashtags the model review called irrelevant, with its reason. #shorts is never dropped this way.
+    listed_hashtags = {normalize_hashtag(item).casefold(): item for item in [*hashtags, *in_description_only]}
+    restricted_joined = {tag.replace(" ", "") for tag in restricted_tags}
+    # "#curediabetes" is read at the words the creator wrote: the script's and the restrictions' own.
+    restriction_words = list(dict.fromkeys(unicode_words(" ".join(
+        normalize_unicode(text) for text in (source, brief.get("claim_restrictions"), brief.get("content_constraints"))
+    ))))
+    # Single words the restrictions ban ("cures" bans "cure"), to find inside a joined hashtag.
+    banned_words: dict[str, str] | None = None
+    for label, written in listed_hashtags.items():
+        if label == "#shorts":
+            continue
+        body = label.lstrip("#")
+        broken = (
+            "it is the restricted tag written as a hashtag" if body in restricted_joined
+            else label_breaks_restrictions(" ".join(_hashtag_words(written)), source, brief)
+            or label_breaks_restrictions(" ".join(_split_on_source(body, restriction_words)), source, brief)
+        )
+        if not broken:
+            if banned_words is None:
+                banned_words = {}
+                stated = unicode_words(" ".join(normalize_unicode(brief.get(field))
+                                                for field in ("claim_restrictions", "content_constraints")))
+                for word in dict.fromkeys(form for word in stated for form in (word, word.removesuffix("s"))):
+                    reason = label_breaks_restrictions(word, source, brief) if len(word) > 3 else ""
+                    if reason:
+                        banned_words[word] = reason
+            broken = next((reason for word, reason in banned_words.items() if word in body), "")
+        if broken:
+            warnings.append(_issue(
+                "restricted_hashtag", "hashtags",
+                f"This hashtag does what your claim restrictions forbid: {written} ({broken})",
+                severity="warning", hashtag=written, reason=broken, checked_by="rules",
+            ))
+    for text, reason in _review_extras(fidelity_review, "irrelevant_hashtags"):
+        label = normalize_hashtag(text if text.startswith("#") else f"#{text}").casefold()
+        if label in listed_hashtags and label != "#shorts" and not any(
+                item.get("code") == "irrelevant_hashtag" and item.get("hashtag") == listed_hashtags[label] for item in warnings):
+            warnings.append(_issue(
+                "irrelevant_hashtag", "hashtags",
+                f"The model review found this hashtag does not fit the video: {listed_hashtags[label]} ({reason})",
+                severity="warning", hashtag=listed_hashtags[label], reason=reason, checked_by="model",
             ))
 
     if not accepted:
@@ -1216,22 +2348,154 @@ def evaluate_package_quality(
         brief=brief,
         tag_evidence=tag_evidence,
         competitors=competitors,
-        source_overlap_supported=requested_language not in {"tamil", "tanglish", "hindi"},
+        source_overlap_supported=overlap_supported,
     )
     issues.extend(semantic_quality["critical_issues"])
     warnings.extend(semantic_quality["warnings"])
+    if exact_quote and is_short:
+        for index, item in enumerate(accepted):
+            if title_is_partial_quote(item["title"], exact_quote):
+                warnings.append(_issue(
+                    "partial_quote_title", "title",
+                    "This title is one part of the quote. The whole quote fits in a title and says all of it.",
+                    severity="info", index=index,
+                ))
+
+    # Thumbnail lines: the integrator replaces a refused one, so it is a
+    # warning that keeps the verdict from GREEN, not a failure.
+    limiting_notes: list[dict[str, Any]] = []
+    thumbnail_lines = _unique([normalize_unicode(item) for item in (thumbnail_texts or []) if normalize_unicode(item)])
+    for line in thumbnail_lines:
+        reviewed_line = review_items["thumbnail"].get(_review_key(line))
+        refusals = [
+            (finding["code"], finding["message"])
+            for finding in (fidelity_findings(line, script=source, brief=brief, kind="thumbnail") if rules_read_source else [])
+        ]
+        rejection = _review_rejection(reviewed_line)
+        if rejection:
+            refusals.append(rejection)
+        if not refusals:
+            note_reading("thumbnail", line, reviewed_line)
+            continue
+        accuracy_rejected.extend({"kind": "thumbnail", "text": line, "code": code, "reason": reason} for code, reason in refusals)
+        limiting_notes.append(_issue(
+            "thumbnail_text_rejected", "thumbnail",
+            f"Thumbnail text \"{line}\" does not match the script: {refusals[0][1]}",
+            severity="warning", thumbnail_text=line, reason_code=refusals[0][0],
+        ))
+    if thumbnail_texts is None:
+        # No final lines were given: a line the review refused is still reported.
+        for key, item in review_items["thumbnail"].items():
+            rejection = _review_rejection(item)
+            if rejection:
+                accuracy_rejected.append({"kind": "thumbnail", "text": item["text"], "code": rejection[0], "reason": rejection[1]})
+                limiting_notes.append(_issue(
+                    "thumbnail_text_rejected", "thumbnail",
+                    f"Thumbnail text \"{item['text']}\" does not match the script: {rejection[1]}",
+                    severity="warning", thumbnail_text=item["text"], reason_code=rejection[0],
+                ))
+    accuracy_rejected.extend(
+        {"kind": "description", "text": description, "code": item["code"], "reason": item["message"]}
+        for item in issues if item.get("field") == "description" and item.get("code") in ACCURACY_CODES
+    )
+    # A fault of meaning found on the lead title after it was accepted (a
+    # number the script contradicts) fails accuracy like any other.
+    lead_title = str((accepted[0] if accepted else {}).get("title") or (titles[0] if titles else ""))
+    accuracy_rejected.extend(
+        {"kind": "title", "text": lead_title, "code": item["code"], "reason": item["message"]}
+        for item in issues if item.get("field") == "title" and item.get("code") in ACCURACY_CODES
+    )
+    # How the description was read. Its chapter lines are part of it: a
+    # review that saw only the prose did not read them.
+    if description and not _review_rejection(reviewed_description):
+        if chapters_reviewed or not chapter_labels or not _review_reads(reviewed_description):
+            note_reading("description", description, reviewed_description)
+        else:
+            note_reading("description", description, reviewed_description)
+            unread.append({"kind": "description", "text": "\n".join(chapter_labels), "note": "chapter lines not reviewed"})
+
+    # Was the meaning read by the model? The review's status says whether it
+    # ran; copy that changed after it ran has no verdict either. Only a
+    # quote Short's exact quote needs no reader (note_reading).
+    not_verified_reason = ""
+    if fidelity_review is not None and review_status != "reviewed":
+        if unread:
+            not_verified_reason = str(fidelity_review.get("reason") or "").strip() or "review_unavailable"
+    elif final and fidelity_review is None:
+        if unread:
+            not_verified_reason = "no_review"
+    elif final and unread:
+        not_verified_reason = ("review_answer_unusable" if any(item["note"] == "answer unusable" for item in unread)
+                               else "copy_changed_after_review")
+    if not not_verified_reason and unquoted and fidelity_review is not None:
+        # The review approved it and quoted no words of the script that say so.
+        not_verified_reason = "supported_without_evidence"
+    if not_verified_reason:
+        limiting_notes.append(_issue(
+            "claims_not_verified", "package",
+            # The review read these lines and agreed; what is missing is its
+            # evidence. "Could not be checked" would say it never ran.
+            _unquoted_sentence(len(unquoted)) if not_verified_reason == "supported_without_evidence" else
+            "The wording could not be checked against the script by the model review "
+            f"({not_verified_reason.replace('_', ' ')}), so read the titles and description against your script yourself.",
+            severity="warning", reason=not_verified_reason,
+            unverified=[{"kind": item["kind"], "text": item["text"]} for item in [*unread, *unquoted]][:12],
+        ))
+    warnings.extend(limiting_notes)
+    _mark_removed_labels(warnings, set(fixed_tags))
+    # The same notes inside final_seo_quality, where callers that recompute a
+    # verdict (ai_shorts_seo.finalize_gate) look for what limits it.
+    semantic_quality = {**semantic_quality, "warnings": [*semantic_quality["warnings"], *limiting_notes]}
 
     all_errors = [*issues, *(reason for item in rejected for reason in item["issues"])]
     passed = not issues and bool(accepted)
-    # RED is unsafe; YELLOW is usable but weak or sparse. Advisory notes (a
-    # dropped tag, an optional emoji) decide nothing; a package left without
-    # any subject tag is sparse.
+    # RED breaks a rule or misstates the script; YELLOW is usable but has a
+    # point to look at, or could not be fully checked. Advisory notes (a
+    # dropped tag, an optional emoji) decide nothing.
     limited = any(item.get("code") in _LIMITING_WARNINGS and item.get("severity") == "warning" for item in warnings)
     verdict = (
         "RED" if not passed or semantic_quality["verdict"] == "RED"
         else "YELLOW" if semantic_quality["verdict"] == "YELLOW" or limited
         else "GREEN"
     )
+    # Everything that keeps a passing package from GREEN, for the summary and the sections.
+    limiting_all = [
+        item for item in warnings
+        if item.get("severity") == "warning"
+        and (item.get("code") in _LIMITING_WARNINGS or any(item is other for other in semantic_quality["warnings"]))
+    ]
+    # With no title left, the reason the first one was refused says more than "no title passed".
+    problems = [
+        *(rejected[0]["issues"][:1] if not accepted and rejected else []),
+        *(item for item in issues if item.get("code") != "no_acceptable_title" or not rejected),
+    ]
+    # Who read the meaning: the rules only when they can read this source's
+    # language, the model only when its review ran.
+    checked_by = [*(["rules"] if rules_did_read else []), *(["model"] if review_status == "reviewed" else [])]
+    meaning_failed = any(item["kind"] == "description" for item in accuracy_rejected) or any(
+        item.get("code") in ACCURACY_CODES for item in issues)
+    titles_failed = not accepted and any(item["kind"] == "title" for item in accuracy_rejected)
+    # Verified: every text that ships was read, by the review with quoted
+    # evidence or as the source's own sentences. With no model review that is
+    # true only when nothing needed one.
+    read_everything = not not_verified_reason and not unread and not unquoted
+    verified = read_everything and (review_status == "reviewed" or (final and bool(accepted)))
+    accuracy = {
+        "status": "failed" if meaning_failed or titles_failed else "verified" if verified else "not_verified",
+        "checked_by": checked_by,
+        "rejected": [*accuracy_rejected, *_replaced_rows(previously_rejected, accuracy_rejected)],
+        # Accepted on the model's word alone: it quoted no words of the script.
+        "accepted_without_evidence": unquoted,
+        "review_status": review_status or "not_run",
+        "not_verified_reason": not_verified_reason,
+    }
+    sections = {
+        "format": _format_section(issues, limiting_all, accepted, rejected),
+        "accuracy": accuracy,
+        "tags": _tag_section(
+            [tag for tag in tags if tag not in dropped_tags], tag_evidence, [*issues, *warnings], fixed_tags,
+        ),
+    }
     return {
         "status": "pass" if passed else "fail",
         "passed": passed,
@@ -1243,23 +2507,241 @@ def evaluate_package_quality(
         "candidate_count": len(accepted),
         "requested_language": requested_language,
         "exact_quote_checked": bool(exact_quote),
-        "required_shorts_tags_checked": False,
+        "required_shorts_tags_checked": fixed_tags_checked,
         "short_title_contract_checked": True,
         "emoji_context_recommended": emoji_recommended,
         "silent_quote_only_checked": silent_quote_only,
         "final_seo_quality": {**semantic_quality, "verdict": verdict},
         "verdict": verdict,
-        "rules_version": "phase2g-v1",
+        "sections": _failing_section_shown(sections, verdict, issues),
+        "summary": _summary_sentence(verdict, problems, limiting_all, accuracy),
+        "final": bool(final),
+        # "intermediate" is a reading of format and rules on the way to the
+        # package; only the "final" result is the package's verdict.
+        "stage": "final" if final else "intermediate",
+        "short_form": bool(is_short),
+        "rules_version": RULES_VERSION,
+    }
+
+
+def _first_answer(items: dict[str, dict[str, Any]], *keys: str) -> dict[str, Any] | None:
+    """The review item under the first of these keys that has one."""
+
+    return next((items[key] for key in keys if key and key in items), None)
+
+
+def _stated_seconds(brief: dict[str, Any]) -> float | None:
+    """The video's length when the creator stated it: 38, "38", "38 seconds" or "1:30"."""
+
+    from win_engine.analysis.source_cues import stated_duration
+
+    return stated_duration(brief)
+
+
+def _replaced_rows(previous: Any, current: list[dict[str, str]]) -> list[dict[str, Any]]:
+    """Rows an earlier gate refused that are no longer in the package, marked ``replaced``."""
+
+    seen = {(row.get("kind"), row.get("text"), row.get("code")) for row in current}
+    rows: list[dict[str, Any]] = []
+    for row in _listed(previous):
+        if not isinstance(row, dict) or not isinstance(row.get("text"), str) or not row.get("text").strip():
+            continue
+        key = (row.get("kind"), row.get("text"), row.get("code"))
+        if key in seen:
+            continue
+        seen.add(key)
+        rows.append({
+            "kind": str(row.get("kind") or ""), "text": row["text"], "code": str(row.get("code") or ""),
+            "reason": str(row.get("reason") or ""), "replaced": True,
+        })
+    return rows
+
+
+def _tag_section(shipped: Iterable[str], tag_evidence: dict[str, Any] | None, notes: Iterable[dict[str, Any]],
+                 fixed: Iterable[str]) -> dict[str, Any]:
+    """``sections.tags``, counted over the tags that ship.
+
+    A tag the gate itself drops is not counted: "searched: 3" beside one
+    shipped tag was a count of tags the creator never received.
+    """
+
+    fixed_tags = list(fixed)
+    tag_rows = {
+        normalize_unicode(item.get("keyword")).casefold(): item
+        for item in _listed((tag_evidence or {}).get("selected_keywords") if isinstance(tag_evidence, dict) else None)
+        if isinstance(item, dict) and normalize_unicode(item.get("keyword"))
+    }
+    subject_tags = [
+        tag for tag in dict.fromkeys(normalize_unicode(item).casefold().lstrip("#") for item in shipped)
+        if tag and tag not in fixed_tags and tag not in _GENERIC_FORMAT_TAGS
+    ]
+    demand = [str((tag_rows.get(tag) or {}).get("demand_state") or "") for tag in subject_tags]
+    tag_notes = [item for item in notes if isinstance(item, dict) and item.get("field") == "tags" and item.get("severity") != "info"]
+    # "Nobody types it" and "could not be asked" are different findings: only
+    # the first is a note on the tags. A lookup that was unavailable (search
+    # suggestions off or unreachable) says nothing about the tag.
+    not_found = sum(1 for state in demand if state == "not_found")
+    # A Short without its fixed tags is the one tag fault that fails the package.
+    failed = any(item.get("code") == "missing_fixed_shorts_tags" for item in tag_notes)
+    return {
+        "status": "fail" if failed else "warn" if tag_notes or not_found else "pass",
+        # Subject tags that ship (the fixed tags are counted under "fixed").
+        "subject": len(subject_tags),
+        "searched": sum(1 for state in demand if state == "searched"),
+        # Asked, and YouTube suggested nothing close (also under its own name).
+        "not_searched": not_found,
+        "not_found": not_found,
+        # The lookup could not be made, so nothing is known either way.
+        "not_asked": sum(1 for state in demand if state == "not_asked"),
+        # Whether viewers search the tag was never recorded for these.
+        "unknown": sum(1 for state in demand if state not in {"searched", "not_found", "not_asked"}),
+        # Shipped tags that were on probation: low word overlap with the
+        # script, kept because the model review read them and let them stand.
+        "probation_kept": sum(1 for tag in subject_tags if (tag_rows.get(tag) or {}).get("probation") is True),
+        "fixed": fixed_tags,
+        # A tag kept although YouTube suggested nothing for it (the floor of
+        # three subject tags) is said here and decides nothing: YouTube calls
+        # tags a minimal factor, so it never keeps a package from GREEN.
+        "notes": list(dict.fromkeys([
+            *(str(item.get("code")) for item in tag_notes),
+            *(["kept_without_search_suggestion"] if not_found else []),
+        ])),
+    }
+
+
+def recount_tag_section(gate: dict[str, Any], shipped_tags: Iterable[str],
+                        tag_evidence: dict[str, Any] | None) -> dict[str, Any]:
+    """The gate result with ``sections.tags`` counted again over the tags that ship now.
+
+    For the pipeline, after a stage that follows the gate changed the tag
+    list (the demand check, the 500-character budget, a tag rule of its
+    own). The notes and the verdict are left as they are.
+    """
+
+    if not isinstance(gate, dict) or not isinstance(gate.get("sections"), dict):
+        return gate
+    result = dict(gate)
+    sections = dict(result["sections"])
+    previous = sections.get("tags") if isinstance(sections.get("tags"), dict) else {}
+    shipped = [normalize_unicode(item).casefold().lstrip("#") for item in _listed(shipped_tags) if isinstance(item, str)]
+    fixed = [tag for tag in FIXED_SHORTS_TAGS if tag in shipped and (result.get("short_form") or previous.get("fixed"))]
+    notes = [*(result.get("issues") or []), *(result.get("warnings") or [])]
+    sections["tags"] = _tag_section(shipped, tag_evidence if isinstance(tag_evidence, dict) else None, notes, fixed)
+    result["sections"] = sections
+    return result
+
+
+def _failing_section_shown(sections: dict[str, Any], verdict: str, issues: list[dict[str, Any]]) -> dict[str, Any]:
+    """The sections, with a RED verdict always shown as a failure in one of them.
+
+    A reader who sees RED and three passing sections has been told nothing.
+    Whatever made the verdict RED that no section claimed is a broken rule,
+    so it is shown under format.
+    """
+
+    failing = (sections["format"].get("status") == "fail" or sections["accuracy"].get("status") == "failed"
+               or sections["tags"].get("status") == "fail")
+    if verdict != "RED" or failing:
+        return sections
+    codes = [str(item.get("code")) for item in issues if isinstance(item, dict)] or ["verdict_red"]
+    notes = list(dict.fromkeys([*sections["format"].get("notes", []), *codes]))
+    return {**sections, "format": {**sections["format"], "status": "fail", "notes": notes}}
+
+
+def tag_context_text(tag_context: Any) -> str:
+    if isinstance(tag_context, (list, tuple, set)):
+        return " ".join(normalize_unicode(item) for item in tag_context)
+    return normalize_unicode(tag_context)
+
+
+def _format_section(issues: list[dict[str, Any]], limiting: list[dict[str, Any]],
+                    accepted: list[dict[str, Any]], rejected: list[dict[str, Any]]) -> dict[str, Any]:
+    """Rules and formatting: what decides the verdict and is neither about meaning nor about tags.
+
+    "fail" for a broken rule, "warn" for a point that keeps the package from
+    GREEN, else "pass". Titles refused only for their meaning fail the
+    accuracy section, not this one.
+    """
+
+    def is_format(item: dict[str, Any]) -> bool:
+        return (item.get("field") != "tags" and item.get("code") not in ACCURACY_CODES
+                and item.get("code") not in {"claims_not_verified", "thumbnail_text_rejected", "no_acceptable_title"})
+
+    errors = [item for item in issues if is_format(item)]
+    title_reasons = [reason for item in rejected for reason in item["issues"]]
+    no_title = not accepted and (not title_reasons or any(is_format(reason) for reason in title_reasons))
+    notes = [item for item in limiting if is_format(item)]
+    codes = [str(item.get("code")) for item in [*errors, *notes]]
+    return {
+        "status": "fail" if errors or no_title else "warn" if notes else "pass",
+        "notes": list(dict.fromkeys([*(["no_acceptable_title"] if no_title else []), *codes])),
     }
 
 
 # Gate-level warnings that keep a passing package from GREEN.
-_LIMITING_WARNINGS = {"non_contextual_tags"}
+_LIMITING_WARNINGS = {"non_contextual_tags", "claims_not_verified", "thumbnail_text_rejected"}
+LIMITING_WARNING_CODES = frozenset(_LIMITING_WARNINGS)
+
+
+def refresh_verdict_text(gate: dict[str, Any]) -> dict[str, Any]:
+    """The gate result with ``summary`` and ``sections`` brought in line with its verdict and notes.
+
+    Stages after the gate add notes and may change the verdict (the 90-point
+    target, an AI Short's tag rule). The sentence and the sections were
+    written for the verdict the gate gave, so they are rewritten here from
+    what the result holds now. A note in LIMITING_WARNING_CODES keeps the
+    verdict from GREEN whatever wrote the verdict before this point.
+    """
+
+    if not isinstance(gate.get("sections"), dict):
+        return gate
+    result = dict(gate)
+    quality = dict(result.get("final_seo_quality") or {})
+    issues = [item for item in result.get("issues") or [] if isinstance(item, dict)]
+    warnings = [item for item in result.get("warnings") or [] if isinstance(item, dict)]
+    accepted = [item for item in result.get("accepted_candidates") or [] if isinstance(item, dict)]
+    rejected = [item for item in result.get("rejected_candidates") or [] if isinstance(item, dict)]
+    semantic = {(item.get("code"), item.get("message")) for item in quality.get("warnings") or [] if isinstance(item, dict)}
+    limiting = [
+        item for item in warnings
+        if item.get("severity") == "warning"
+        and (item.get("code") in _LIMITING_WARNINGS or (item.get("code"), item.get("message")) in semantic)
+    ]
+    verdict = str(result.get("verdict") or "")
+    if verdict == "GREEN" and any(item.get("code") in _LIMITING_WARNINGS for item in limiting):
+        verdict = "YELLOW"
+    result["verdict"] = verdict
+    if quality:
+        result["final_seo_quality"] = {**quality, "verdict": verdict}
+    sections = dict(result["sections"])
+    sections["format"] = _format_section(issues, limiting, accepted, rejected)
+    tags = dict(sections.get("tags") or {})
+    tag_notes = [item for item in [*issues, *warnings] if item.get("field") == "tags" and item.get("severity") != "info"]
+    tags["status"] = ("fail" if any(item.get("code") == "missing_fixed_shorts_tags" for item in tag_notes)
+                      else "warn" if tag_notes or tags.get("not_found") else "pass")
+    tags["notes"] = list(dict.fromkeys([
+        *(str(item.get("code")) for item in tag_notes),
+        *(["kept_without_search_suggestion"] if tags.get("not_found") else []),
+    ]))
+    sections["tags"] = tags
+    if isinstance(sections.get("accuracy"), dict):
+        sections = _failing_section_shown(sections, verdict, issues)
+    result["sections"] = sections
+    problems = [
+        *((rejected[0].get("issues") or [])[:1] if not accepted and rejected else []),
+        *(item for item in issues if item.get("code") != "no_acceptable_title" or not rejected),
+    ]
+    accuracy = sections.get("accuracy") if isinstance(sections.get("accuracy"), dict) else {}
+    result["summary"] = _summary_sentence(verdict, problems, limiting, accuracy)
+    return result
+
+
 # Tag notes whose tag is dropped from the package rather than repaired.
 _DROPPED_TAG_CODES = {
     "tag_list_contamination", "unsupported_instructional_framing", "platform_tag_filler", "unrelated_tag",
     "missing_tag_provenance", "invalid_tag_provenance", "weak_research_tag_support", "weak_combined_tag_support",
-    "missing_tag_support",
+    "missing_tag_support", "tag_too_short", "tag_too_long", "tags_over_500_characters", "irrelevant_tag",
+    "probation_tag_not_reviewed", "restricted_tag",
 }
 
 
@@ -1267,39 +2749,134 @@ def apply_quality_gate(package: dict[str, Any], gate: dict[str, Any]) -> dict[st
     """Apply accepted candidates and drop the tags and hashtags the gate noted.
 
     Nothing is manufactured in their place: a package with fewer tags is
-    better than one repaired or replaced over a tag.
+    better than one repaired or replaced over a tag. On a Short the owner's
+    fixed tags ``yt`` and ``shorts`` are never dropped and always close the
+    list, in that order, and ``#shorts`` is never dropped. A hashtag the gate
+    dropped also leaves the description's hashtag line.
     """
 
+    package = package if isinstance(package, dict) else {}
+    gate = gate if isinstance(gate, dict) else {}
     cleaned = dict(package)
-    accepted = [item["title"] for item in gate.get("accepted_candidates", []) if item.get("title")]
+    accepted = [item["title"] for item in _listed(gate.get("accepted_candidates"))
+                if isinstance(item, dict) and item.get("title")]
     if accepted:
         cleaned["title"] = accepted[0]
         cleaned["variants"] = accepted
-    notes = [item for item in gate.get("warnings") or [] if isinstance(item, dict)]
+    notes = [item for item in _listed(gate.get("warnings")) if isinstance(item, dict)]
+    tag_section = (gate.get("sections") or {}).get("tags") if isinstance(gate.get("sections"), dict) else None
+    fixed = [tag for tag in FIXED_SHORTS_TAGS
+             if gate.get("short_form") or tag in _listed((tag_section or {}).get("fixed") if isinstance(tag_section, dict) else None)]
     dropped_tags = {
         str(item.get("tag")) for item in notes if item.get("field") == "tags" and item.get("code") in _DROPPED_TAG_CODES and item.get("tag")
-    }
-    if dropped_tags or isinstance(package.get("tags"), str):
-        cleaned["tags"] = [
-            tag for tag in _listed(package.get("tags"))
-            if normalize_unicode(tag).casefold().lstrip("#") not in dropped_tags
-        ]
+    } - set(fixed)
+    listed = [tag for tag in _listed(package.get("tags")) if isinstance(tag, str)]
+    tag_keys = [normalize_unicode(tag).casefold().lstrip("#") for tag in listed]
+    present_fixed = [tag for tag in fixed if tag in tag_keys]
+    out_of_place = bool(present_fixed) and tag_keys[-len(present_fixed):] != present_fixed
+    if (dropped_tags or isinstance(package.get("tags"), str) or len(tag_keys) != len(set(tag_keys)) or out_of_place
+            or len(listed) != len(_listed(package.get("tags")))):
+        kept: list[Any] = []
+        closing: dict[str, Any] = {}
+        seen_keys: set[str] = set()
+        for tag, key in zip(listed, tag_keys):
+            # YouTube drops a repeated tag silently; one copy stays.
+            if key in dropped_tags or key in seen_keys:
+                continue
+            seen_keys.add(key)
+            if key in present_fixed:
+                closing[key] = tag
+            else:
+                kept.append(tag)
+        cleaned["tags"] = [*kept, *(closing[key] for key in present_fixed if key in closing)]
     dropped_hashtags = {
         str(item.get("hashtag")).casefold() for item in notes if item.get("field") == "hashtags" and item.get("hashtag")
-    }
+    } - {"#shorts"}
     hashtags: list[str] = []
     seen: set[str] = set()
     for item in _listed(package.get("hashtags"), split=True):
-        value = normalize_unicode(item)
+        value = normalize_unicode(item) if isinstance(item, str) else ""
         key = value.casefold()
         if not value or key in seen or key in dropped_hashtags:
             continue
         seen.add(key)
         hashtags.append(value)
-    if isinstance(package.get("hashtags"), str) or hashtags != list(package.get("hashtags") or []) or len(hashtags) > 3:
+    given = package.get("hashtags")
+    unchanged = hashtags == (list(given) if isinstance(given, (list, tuple)) else [] if given is None else None)
+    if not unchanged or len(hashtags) > 3:
+        if len(hashtags) > 3 and hashtags[-1].casefold() == "#shorts":
+            # #shorts closes the list; the cut takes the least specific of the others.
+            hashtags = [*hashtags[:2], hashtags[-1]]
         cleaned["hashtags"] = hashtags[:3]
+    if dropped_hashtags and isinstance(package.get("description"), str):
+        cleaned["description"] = _without_hashtags(package["description"], dropped_hashtags)
     cleaned["quality_gate"] = gate
     return cleaned
+
+
+def _without_hashtags(description: str, dropped: set[str]) -> str:
+    """The description with the dropped hashtags taken off its hashtag lines; nothing else is touched."""
+
+    lines: list[str] = []
+    changed = False
+    for line in description.split("\n"):
+        if re.fullmatch(r"\s*(?:#[^\s#]+\s*)+", line):
+            kept = [tag for tag in re.findall(r"#[^\s#]+", line) if normalize_unicode(tag).casefold() not in dropped]
+            if len(kept) != len(re.findall(r"#[^\s#]+", line)):
+                changed = True
+                if not kept:
+                    continue
+                line = " ".join(kept)
+        lines.append(line)
+    return re.sub(r"\n{3,}", "\n\n", "\n".join(lines)).strip() if changed else description
+
+
+_WHAT_IF_FRAME_RE = re.compile(r"^\W*(?:what\s+if|imagine)\b", re.IGNORECASE)
+_QUESTION_WORD_RE = re.compile(r"^\W*(?:what|why|how|when|where|who)\b", re.IGNORECASE)
+_FINITE_VERBS = frozenset({
+    "is", "are", "am", "was", "were", "does", "do", "did", "has", "have", "had", "can", "could", "will", "would",
+    "should", "must", "might", "may", "isn't", "aren't", "wasn't", "doesn't", "don't", "didn't", "can't", "won't",
+})
+
+
+def _too_few_topic_words(title: str, meaningful: list[str]) -> bool:
+    """Whether a title says too little to name a topic.
+
+    Three meaningful words, as before; but a what-if frame ("What if it
+    snowed in Chennai?") and a short named subject ("AI") count as one each,
+    a question or what-clause counts its frame ("What stillness does"), and
+    a complete question or clause ("Your mind is listening") needs only two.
+    "Watch this", "So true" and "The truth" still say nothing.
+    """
+
+    tokens = unicode_words(title, min_length=1)
+    lowered = [token.casefold() for token in tokens]
+    is_question = title.rstrip().rstrip("\"'”’)").endswith("?")
+    has_verb = any(token in _FINITE_VERBS for token in lowered)
+    # The frame counts beside what it frames: "Imagine" alone frames nothing.
+    what_if = bool(_WHAT_IF_FRAME_RE.search(title)) and len(tokens) > 2
+    count = len(meaningful)
+    if what_if:
+        count += 1
+    elif _QUESTION_WORD_RE.search(title) and (is_question or has_verb):
+        count += 1
+    # A named subject too short to count as a word: "AI", "UK", "F1".
+    count += sum(1 for token in re.findall(r"(?<![\w'])[A-Z][A-Z0-9](?![\w'])", title)
+                 if token.casefold() not in _NOT_MEANINGFUL)
+    complete = bool(meaningful) and (is_question or has_verb or what_if)
+    return count < (2 if complete else 3)
+
+
+def _letters_are_latin(text: str) -> bool | None:
+    letters = [char for char in text if char.isalpha()]
+    return None if not letters else sum(1 for char in letters if char.isascii()) / len(letters) >= 0.5
+
+
+def _written_in_another_script(title: str, source: str) -> bool:
+    """A title in one script on a source in another: word counts tuned for English say nothing about it."""
+
+    title_latin, source_latin = _letters_are_latin(title), _letters_are_latin(source)
+    return title_latin is not None and source_latin is not None and title_latin != source_latin
 
 
 def _title_usefulness_issues(
@@ -1312,20 +2889,25 @@ def _title_usefulness_issues(
     index: int,
     source_overlap_supported: bool,
     feelings: set[str] | None = None,
+    words_of_source: "_SourceWordSets | None" = None,
 ) -> list[dict[str, Any]]:
     """Reject valid-looking titles that do not describe this actual video."""
 
     issues: list[dict[str, Any]] = []
     clean = re.sub(r"(?<![\w#])#shorts(?!\w)", "", normalize_unicode(title), flags=re.IGNORECASE)
     words = _meaningful_words(clean)
-    source_words = _source_words(source, brief)
-    sparse_source = len(_meaningful_words(source)) <= 2
+    # The source's word sets are the same for every title: the gate reads them once.
+    sets = words_of_source or _source_word_sets(source, brief)
+    source_words = sets.source
+    sparse_source = sets.sparse
     if re.search(r"(?i)^\s*(?:how\s+to\s+)?(?:the\s+)?(?:quote\s+)?is\s*[-:]", clean):
         issues.append(_issue("malformed_title_fragment", "title", "Title starts with a creator-input marker instead of natural viewer-facing language.", index=index))
     if re.search(r"(?i)\b(?:used\s+talk\s+every\s+then|quote\s+on\s+(?:the\s+)?(?:reel|screen)|background\s+(?:of\s+the\s+video\s+)?is)\b", clean):
         issues.append(_issue("creator_instruction_leakage", "title", "Title contains parsed input instructions or an unnatural keyword fragment.", index=index))
     # A short quote kept whole ("Keep going.") is its own complete title.
-    if len(words) < 3 and not (sparse_source and words) and not _is_whole_quote(clean, source_quote(source, brief)):
+    if (_too_few_topic_words(clean, words) and not (sparse_source and words)
+            and not _is_whole_quote(clean, source_quote(source, brief))
+            and not _written_in_another_script(clean, f"{source} {source_quote(source, brief)}")):
         issues.append(_issue("title_too_vague", "title", "Title is too short to identify a useful topic.", index=index))
     if words and words[0] in {"and", "but", "or", "with", "from", "about", "the"}:
         issues.append(_issue("title_fragment", "title", "Title starts like a sentence fragment.", index=index))
@@ -1353,8 +2935,11 @@ def _title_usefulness_issues(
         issues.append(_issue("unnatural_title_phrase", "title", "Title combines an idiom and topic into an unnatural phrase.", index=index))
     # Another form of a source word anchors a title too ("explanation" for
     # "explaining"), as short_title_fit reads it.
-    source_roots = {_quality_root(word) for word in source_words}
-    if source_overlap_supported and words and source_words and not any(_shares_root(word, source_roots) for word in words):
+    # The anchor is the creator's own statement of the video (_claim_words):
+    # a title made of the audience line or the art style names nothing in it.
+    claim_words = sets.claim
+    source_roots = sets.claim_roots
+    if source_overlap_supported and words and claim_words and not any(_shares_root(word, source_roots) for word in words):
         issues.append(_issue("title_not_source_specific", "title", "Title has no meaningful anchor in the creator source.", index=index))
     for competitor in competitors:
         if title_similarity(clean, competitor) >= 0.94:
@@ -1377,13 +2962,16 @@ def _description_usefulness_issues(
     source_overlap_supported: bool,
     feelings: set[str] | None = None,
     carries_quote: bool = False,
+    words_of_source: "_SourceWordSets | None" = None,
 ) -> list[dict[str, Any]]:
     """Require a concise, source-faithful description rather than harmless filler."""
 
     issues: list[dict[str, Any]] = []
     words = _meaningful_words(description)
-    source_words = _source_words(source, brief)
-    overlap = set(words) & source_words
+    sets = words_of_source or _source_word_sets(source, brief)
+    source_words = sets.source
+    claim_words = sets.claim
+    overlap = set(words) & claim_words
     if re.search(
         r"(?i)\b(?:the\s+)?(?:quote|background|visuals?)\s+(?:on\s+(?:the\s+)?(?:reel|screen)\s+)?is\s*[-:]",
         description,
@@ -1396,7 +2984,7 @@ def _description_usefulness_issues(
         ))
     if len(words) < 3 and not carries_quote:
         issues.append(_issue("description_too_thin", "description", "Description does not identify the actual video."))
-    if source_overlap_supported and words and source_words and not overlap:
+    if source_overlap_supported and words and claim_words and not overlap:
         issues.append(_issue("description_not_source_specific", "description", "Description has no meaningful anchor in the creator source."))
     invented = _invented_context_terms(
         words, source_words, reflective=_is_reflective_source(brief, non_instructional), feelings=feelings,
@@ -1407,7 +2995,9 @@ def _description_usefulness_issues(
             f"Description adds context the creator source never mentions: {', '.join(invented)}. Remove or rephrase those words.",
         ))
     # A format the tool guessed is not one the creator declared.
-    format_source = ((brief.get("field_provenance") or {}).get("video_format") or {}).get("source")
+    provenance = brief.get("field_provenance")
+    format_note = provenance.get("video_format") if isinstance(provenance, dict) else None
+    format_source = format_note.get("source") if isinstance(format_note, dict) else None
     declared_format = brief.get("video_format") if format_source in (None, "creator_supplied") else ""
     declared = source_words | set(_meaningful_words(declared_format))
     invented_formats = sorted(term for term in _SUPPLIED_ONLY_FORMATS if term in words and term not in declared)
@@ -1439,8 +3029,14 @@ def _description_usefulness_issues(
     return issues
 
 
-def _tag_provenance_issues(tags: list[str], evidence: dict[str, Any] | None) -> list[dict[str, Any]]:
-    """Ensure final tags can be explained without trusting model/result text."""
+def _tag_provenance_issues(tags: list[str], evidence: dict[str, Any] | None,
+                           on_probation: set[str] | None = None) -> list[dict[str, Any]]:
+    """Ensure final tags can be explained without trusting model/result text.
+
+    A tag ``on_probation`` still needs a row and a known provenance; its
+    source-support score is not judged here: low word overlap is why it is
+    on probation, and the model review is its judge.
+    """
 
     if evidence is None:
         return []
@@ -1459,6 +3055,8 @@ def _tag_provenance_issues(tags: list[str], evidence: dict[str, Any] | None) -> 
         provenance = str(row.get("source_classification") or "")
         if provenance not in allowed:
             issues.append(_tag_note("invalid_tag_provenance", f"Tag has unsupported provenance: {tag}", tag=tag))
+        if on_probation and tag in on_probation:
+            continue
         if provenance == "research_discovered" and int(row.get("source_support_score") or 0) < 70:
             issues.append(_tag_note("weak_research_tag_support", f"Research-derived tag lacks strong creator-source support: {tag}", tag=tag))
         if provenance == "combined" and int(row.get("source_support_score") or 0) < 50:
@@ -1500,33 +3098,27 @@ def _final_semantic_quality(
 
     title = str((accepted[0] if accepted else {}).get("title") or package.get("title") or "")
     description = description_prose(package.get("description"))
-    source_words = _source_words(source, brief)
+    # What the copy is measured against is what the creator said: the script,
+    # the quote, the angle, the promise, the stated facts. Not the visuals or
+    # the audience line, and not the tags: a tag is chosen from the source, so
+    # counting its words as support let a title be "grounded" in its own
+    # keywords.
+    source_words = _claim_words(source, brief)
     title_words = set(_meaningful_words(title))
     description_words = set(_meaningful_words(description))
     source_roots = {_quality_root(word) for word in source_words}
-    # Validated final tags are semantic bridges produced from the creator
-    # source. Their terms let a natural paraphrase such as "emotional pain"
-    # score as grounded even when the quote says "worst feeling" verbatim.
-    # Platform tags and weakly supported rows never contribute.
-    selected_tag_rows = [
-        item for item in _listed((tag_evidence or {}).get("selected_keywords"))
-        if isinstance(item, dict)
-        and item.get("classification") != "platform_format"
-        and int(item.get("source_support_score") or 0) >= 70
-    ]
-    source_roots |= {
-        _quality_root(word) for item in selected_tag_rows
-        for word in _meaningful_words(item.get("keyword"))
-    }
     supported_title_words = {word for word in title_words if _quality_root(word) in source_roots}
-    # A concise title needs room for one natural hook/modifier (for example
-    # "weight" in "the emotional weight of being forgotten"). Unsupported
-    # contexts are rejected above; treating one editorial word as missing
-    # subject evidence made otherwise strong titles fail by 1-2 points.
-    title_overlap = min(1.0, len(supported_title_words) / max(len(title_words) - 1, 1))
-    description_overlap = len({word for word in description_words if _quality_root(word) in source_roots}) / max(min(len(description_words), 12), 1)
+    # The share of the title's words that the source has. Every word counts:
+    # one "free" unsupported word per title used to be forgiven, which is how
+    # "... Could Flood After Dark" scored as fully grounded.
+    title_overlap = min(1.0, len(supported_title_words) / max(len(title_words), 1))
+    description_overlap = min(1.0, len(
+        {word for word in description_words if _quality_root(word) in source_roots}
+    ) / max(min(len(description_words), 12), 1))
+    # No bonus for a word count: YouTube gives no title length target below
+    # its 100-character limit.
     title_score = _bounded_score(
-        35 + title_overlap * 45 + (10 if 3 <= len(title_words) <= 12 else 0)
+        45 + title_overlap * 45
         + (10 if not any(title_similarity(title, item) >= 0.94 for item in competitors) else 0)
     )
     quote = normalize_unicode(brief.get("exact_quote") or brief.get("on_screen_text")) or source_quote(source, brief)
@@ -1547,9 +3139,10 @@ def _final_semantic_quality(
         reflection = description_words - set(_meaningful_words(quote))
         if len(reflection) <= _SHORT_REFLECTION_WORDS:
             description_overlap = 1.0
-    description_score = _bounded_score(
-        35 + min(description_overlap * 55, 45) + (10 if 4 <= len(description_words) <= 120 else 0)
-    )
+    # 45 for a description that says something, plus the share of its words
+    # the source has. The scale reaches 100: it used to stop at 90, so "90"
+    # read as a target was only the top of the scale.
+    description_score = _bounded_score((45 if len(description_words) >= 4 else 35) + description_overlap * 55)
     # A score the local word-overlap matcher cannot measure is reported as not
     # measured, with the reason. It used to be raised to 70 (60 for a sparse
     # source) and shown as if it had been measured.
@@ -1562,13 +3155,16 @@ def _final_semantic_quality(
     # Overlap alone cannot tell a sentence from word salad built out of the
     # same words, so a title with broken word order is capped regardless.
     fluency_issues = title_fluency_issues(title, quote=quote) if title else []
-    duration_issues = title_duration_issues(title, source) if title else []
+    duration_issues = title_duration_issues(title, source, duration_seconds=_stated_seconds(brief)) if title else []
     if fluency_issues or duration_issues:
         title_score = min(title_score, 35.0)
     # Overlap cannot tell "poor camera" from "excellent camera" either: copy
     # that reverses a source fact (a negation, a number, a quality) is capped
     # and reported as a critical issue below.
-    contradictions = factual_contradictions(source, title, description) if source_overlap_supported else []
+    stated_facts = _text_of(brief.get("factual_claims")).strip()
+    contradictions = factual_contradictions(
+        f"{source}\n{stated_facts}" if stated_facts else source, title, description,
+    ) if source_overlap_supported else []
     if any(item["field"] == "title" for item in contradictions):
         title_score = min(title_score, 35.0)
     if any(item["field"] == "description" for item in contradictions):
@@ -1583,13 +3179,14 @@ def _final_semantic_quality(
         # phrase was "nifty 50 index fund returns".
         if any(keyword_placement(title, phrase) == "front" for phrase in strong_search_phrases(tag_evidence)):
             placement = "front"
-    # A quote Short is found in the feed more than in search: its title carries
-    # the quote's feeling, and a search phrase is only a secondary factor.
-    # Tags play a minimal role in a Short's discovery
-    # (support.google.com/youtube/answer/146402). Both are still reported, as
-    # notes that do not decide a Short's verdict.
-    keyword_severity = "info" if short and quote else "warning"
-    tag_severity = "info" if short else "warning"
+    # A Short is found in the feed far more than in search, and YouTube names
+    # no search phrase a Short's title must carry: for every Short, quote or
+    # not, the missing phrase is information that does not decide its verdict.
+    keyword_severity = "info" if short else "warning"
+    # Tags play a minimal role in discovery for every format
+    # (support.google.com/youtube/answer/146402): a tag note is reported and
+    # never decides the verdict.
+    tag_severity = "info"
     if keyword_severity == "warning":
         # The most specific truthful title wins: one that names the subject in
         # its own words loses little for leaving out the main search phrase,
@@ -1616,7 +3213,10 @@ def _final_semantic_quality(
     ) or not title_words or not description_words
     supported_tags = all(int(item.get("source_support_score") or 0) >= 50 for item in selected_rows)
     # Tags are advisory: a weakly supported tag is noted, not a package failure.
-    consistency = title_description_agree
+    # On a quote Short whose description carries the quote, the quote is what
+    # ties the package together: a title in new words shares none with it by
+    # design, and whether it carries the quote's meaning is the review's to say.
+    consistency = title_description_agree or bool(quote and short and _carries_quote(description, quote))
     critical: list[dict[str, Any]] = []
     warnings: list[dict[str, Any]] = []
     if not supported_tags:
@@ -1626,22 +3226,16 @@ def _final_semantic_quality(
             severity=tag_severity,
         ))
     if quote and short and title:
-        # A quote Short's title passes or fails its checks above; these two
-        # keep a passing package from GREEN without making it unsafe.
-        body_length = len(title_body(title))
-        if not 30 <= body_length <= 70:
-            warnings.append(_issue(
-                "title_length_outside_band", "title",
-                f"A quote Short's title reads best at 30-70 characters; this one has {body_length}.",
-                severity="warning",
-            ))
+        # A quote Short's title passes or fails its checks above. Its length
+        # is not judged: YouTube's 100 characters are the only limit, and the
+        # whole quote is a title up to that.
         if accepted and all(title_copies_quote(item.get("title"), quote) for item in accepted):
-            # The quote may lead (option 1), but titles that only repeat what
-            # the viewer reads on screen are a conservative package.
+            # The whole quote is this owner's standard title and leads by
+            # design, so titles that all repeat it are a note, not a limit.
             warnings.append(_issue(
                 "title_duplicates_on_screen_quote", "title",
-                "Every title repeats the on-screen quote; add one in new words that carries its feeling.",
-                severity="warning",
+                "Every title repeats the on-screen quote; one in new words that carries its feeling would add a choice.",
+                severity="info",
             ))
     if fluency_issues:
         critical.append(_issue(
@@ -1690,8 +3284,8 @@ def _final_semantic_quality(
     elif topic_rows and tag_score is not None and tag_score < 72:
         warnings.append(_issue(
             "weak_tag_usefulness", "tags",
-            ("Subject-tag coverage is limited; this informational Shorts note does not determine the package verdict."
-             if short else "Average subject-tag quality is below the 72-point threshold required for a GREEN package."),
+            "Subject-tag coverage is limited; tags play a minimal role in discovery, so this note does not "
+            "decide the verdict.",
             severity=tag_severity,
         ))
     rich_quote_context = bool(
@@ -1818,6 +3412,22 @@ def keyword_placement(title: str, phrase: str) -> str:
     return "front" if min(positions) <= 5 else "late"
 
 
+class _SourceWordSets:
+    """The source's word sets, read once for a gate call instead of once for every title."""
+
+    __slots__ = ("source", "claim", "claim_roots", "sparse")
+
+    def __init__(self, source: str, brief: dict[str, Any]) -> None:
+        self.source = _source_words(source, brief)
+        self.claim = _claim_words(source, brief)
+        self.claim_roots = {_quality_root(word) for word in self.claim}
+        self.sparse = len(_meaningful_words(source)) <= 2
+
+
+def _source_word_sets(source: str, brief: dict[str, Any]) -> _SourceWordSets:
+    return _SourceWordSets(source, brief)
+
+
 def _source_words(source: str, brief: dict[str, Any]) -> set[str]:
     values = [source]
     values.extend(brief.get(field) for field in (
@@ -1825,6 +3435,29 @@ def _source_words(source: str, brief: dict[str, Any]) -> set[str]:
         "visual_requirements", "creator_intent", "content_constraints", "target_audience", "proof",
     ))
     return {word for value in values for word in _meaningful_words(value)}
+
+
+def _claim_words(source: str, brief: dict[str, Any]) -> set[str]:
+    """The words a title or description may be measured against.
+
+    The creator's own statement of the video: the script, its topic, the
+    quote, the on-screen text, the promise, the angle, the stated facts and
+    the proof (GATE_V3_PLAN 3.1). The scene (``visual_requirements``), the
+    audience line and the production notes are left to ``_source_words``,
+    which grounds tags. A brief that says almost nothing else falls back to
+    the wider set rather than judging copy against two words.
+    """
+
+    values = [source]
+    values.extend(brief.get(field) for field in (
+        "content", "topic", "exact_quote", "on_screen_text", "viewer_promise", "unique_angle", "factual_claims", "proof",
+    ))
+    words = {word for value in values for word in _meaningful_words(_text_of(value))}
+    return words if len(words) >= 3 else _source_words(source, brief)
+
+
+def _text_of(value: Any) -> str:
+    return " ".join(str(item) for item in value) if isinstance(value, (list, tuple, set)) else str(value or "")
 
 
 def _meaningful_words(value: Any) -> list[str]:
@@ -1847,7 +3480,14 @@ def _bounded_score(value: float) -> float:
 
 
 def _quality_root(value: str) -> str:
-    word = str(value or "").casefold()
+    # A word's root depends on the word alone, and the gate asks for the same
+    # few hundred roots about a thousand times in one call.
+    return _root_of(str(value or ""))
+
+
+@lru_cache(maxsize=16384)
+def _root_of(value: str) -> str:
+    word = value.casefold()
     irregular = {"chosen": "choose", "gave": "give", "given": "give"}
     if word in irregular:
         # Same trailing-"e" rule as below, or "chosen" -> "choose" stops
@@ -2112,16 +3752,21 @@ _TITLE_DURATION_RE = re.compile(
 )
 
 
-def title_duration_issues(title: str, source: str, *, index: int | None = None) -> list[dict[str, Any]]:
+def title_duration_issues(title: str, source: str, *, index: int | None = None,
+                          duration_seconds: float | None = None) -> list[dict[str, Any]]:
     """A duration the source never gives, or one whose number was dropped.
 
     "Honest review of cold brew coffee after days" on a script that says
     "12 to 18 hours" invents a timescale; "... review after days" on a script
     that says "30 days" lost its number. Tamil sources write units in Tamil
-    script, so only Latin-script sources can be judged this way.
+    script, so only Latin-script sources can be judged this way. With
+    ``duration_seconds`` (the creator's stated length), the video's own length
+    said about the video is no claim: "explained in 30 seconds" on a
+    28-second Short.
     """
 
     source_text = normalize_unicode(source)
+    own_length = video_length_spans(normalize_unicode(title).casefold(), duration_seconds)
     if not source_text or _TAMIL_RANGE.search(source_text):
         return []
     source_units: set[str] = set()
@@ -2133,6 +3778,8 @@ def title_duration_issues(title: str, source: str, *, index: int | None = None) 
             numbered_units.add(unit)
     issues: list[dict[str, Any]] = []
     for match in _TITLE_DURATION_RE.finditer(normalize_unicode(title)):
+        if any(start < match.end() and match.start() < end for start, end in own_length):
+            continue
         unit = _TIME_UNITS[match.group(2).casefold()]
         if unit not in source_units:
             issues.append(_issue(
@@ -2260,6 +3907,9 @@ _NUMBER_WORDS = {
     "forty": 40, "fifty": 50, "sixty": 60, "seventy": 70, "eighty": 80, "ninety": 90, "hundred": 100,
 }
 _TENS_WORDS = {"twenty", "thirty", "forty", "fifty", "sixty", "seventy", "eighty", "ninety"}
+# "thirteen million gallons" is 13,000,000 gallons; without these the number
+# stopped at "thirteen" and "ninety million" never met "thirteen million".
+_MAGNITUDE_WORDS = {"thousand": 1e3, "million": 1e6, "billion": 1e9, "trillion": 1e12}
 # Units a number is read with, each mapped to one spelling.
 _CLAIM_UNITS = {
     "hour": "hour", "hours": "hour", "hr": "hour", "hrs": "hour",
@@ -2272,6 +3922,13 @@ _CLAIM_UNITS = {
     "fps": "fps", "hz": "hz", "mbps": "mbps", "gbps": "gbps",
     "rupee": "rupee", "rupees": "rupee", "rs": "rupee", "dollar": "dollar", "dollars": "dollar",
     "lakh": "lakh", "lakhs": "lakh", "crore": "crore", "crores": "crore",
+    "gallon": "gallon", "gallons": "gallon", "litre": "litre", "litres": "litre", "liter": "litre",
+    "liters": "litre", "ml": "ml", "mile": "mile", "miles": "mile", "metre": "metre", "metres": "metre",
+    "meter": "metre", "meters": "metre", "foot": "foot", "feet": "foot", "ton": "ton", "tons": "ton",
+    "tonne": "ton", "tonnes": "ton", "pound": "pound", "pounds": "pound", "gram": "gram", "grams": "gram",
+    "ounce": "ounce", "ounces": "ounce", "degree": "degree", "degrees": "degree", "calorie": "calorie",
+    "calories": "calorie", "euro": "euro", "euros": "euro", "mph": "mph", "volt": "volt", "volts": "volt",
+    "decade": "decade", "decades": "decade",
 }
 _CONTRACTIONS = {"can't": ["can", "not"], "cannot": ["can", "not"], "won't": ["will", "not"], "ain't": ["is", "not"]}
 # "no X" / "without X" negate the phrase that follows; "not" negates a state
@@ -2296,8 +3953,13 @@ _CLAIM_SKIP_WORDS = _NOT_MEANINGFUL | _NEGATION_ADVERBS | {
     "up", "than", "more", "most", "less", "much", "bit", "little", "lot", "truly", "honestly", "just", "only",
     "simply", "there", "here", "they", "them", "their", "he", "she", "his", "her", "me", "him", "us", "do",
 }
-_CLAIM_TOKEN_RE = re.compile(r"\d+(?:[.,]\d+)?|[^\W\d_]+(?:'[^\W\d_]+)?|%")
-_CLAIM_CLAUSE_RE = re.compile(r"[^.;:!?\n…]+[.;:!?…]?")
+_CLAIM_TOKEN_RE = re.compile(r"\d+(?:[.,]\d+)*|[^\W\d_]+(?:'[^\W\d_]+)?|%")
+# A full stop or a colon between two digits is part of a number ("31.7",
+# "11:40"), not the end of a clause: "31.7 years" was read as "7 years".
+_CLAIM_CLAUSE_RE = re.compile(r"(?:[^.;:!?\n…]|(?<=\d)[.:](?=\d))+[.;:!?…]?")
+# A limit is not a figure: "under three hours" does not contradict "two hours and forty minutes".
+_CLAIM_BOUND_WORDS = {"under", "over", "below", "above", "almost", "nearly", "within"}
+_CLAIM_BOUND_PAIRS = {("less", "than"), ("more", "than"), ("fewer", "than"), ("at", "least"), ("at", "most"), ("up", "to")}
 _CLAIM_CONJUNCTION_RE = re.compile(r"\s(?:but|while|whereas|although|though|however)\s|,\s")
 
 
@@ -2324,8 +3986,11 @@ def _claim_clauses(text: Any) -> list[tuple[list[str], bool]]:
 
 
 def _claim_number(token: str) -> float | None:
-    if re.fullmatch(r"\d+(?:[.,]\d+)?", token):
-        return float(token.replace(",", ""))
+    if re.fullmatch(r"\d+(?:[.,]\d+)*", token):
+        try:
+            return float(token.replace(",", ""))
+        except ValueError:  # "1.2.3" is a version, not a number
+            return None
     if token in _NUMBER_WORDS:
         return float(_NUMBER_WORDS[token])
     return None
@@ -2334,18 +3999,21 @@ def _claim_number(token: str) -> float | None:
 def _is_claim_content(token: str) -> bool:
     return (
         len(token) > 2 and token not in _CLAIM_SKIP_WORDS and token not in _CLAIM_UNITS
-        and token not in _NUMBER_WORDS and token not in _NEGATIVE_QUALITY and token not in _POSITIVE_QUALITY
+        and token not in _NUMBER_WORDS and token not in _MAGNITUDE_WORDS and token not in _NEGATIVE_QUALITY and token not in _POSITIVE_QUALITY
         and _claim_number(token) is None
     )
 
 
-def _numeric_claims(tokens: list[str]) -> list[tuple[str, float]]:
-    """(unit, value) for "six hours", "20 hrs", "6-8 hours" (both ends), "twenty five percent"."""
+def _numeric_claims(tokens: list[str], *, skip_limits: bool = False) -> list[tuple[str, float]]:
+    """(unit, value) for "six hours", "20 hrs", "6-8 hours" (both ends), "twenty five percent", "13 million gallons"."""
 
     claims: list[tuple[str, float]] = []
     index, count = 0, len(tokens)
     while index < count:
         values: list[float] = []
+        # Only in copy: the source's own "adds up to 140 minutes" is a figure it gives.
+        bound = skip_limits and ((tokens[index - 1] in _CLAIM_BOUND_WORDS if index else False) or (
+            index >= 2 and (tokens[index - 2], tokens[index - 1]) in _CLAIM_BOUND_PAIRS))
         while index < count:
             value = _claim_number(tokens[index])
             if value is None:
@@ -2360,27 +4028,40 @@ def _numeric_claims(tokens: list[str]) -> list[tuple[str, float]]:
             elif tokens[index - 1] != "hundred" and index < count and tokens[index] == "hundred":
                 value *= 100
                 index += 1
+            while index < count and tokens[index] in _MAGNITUDE_WORDS:
+                value *= _MAGNITUDE_WORDS[tokens[index]]
+                index += 1
             values.append(value)
         if not values:
             index += 1
             continue
-        if index < count and tokens[index] in _CLAIM_UNITS:
+        if index < count and tokens[index] in _CLAIM_UNITS and not bound:
             claims.extend((_CLAIM_UNITS[tokens[index]], value) for value in values)
     return claims
 
 
-def _claim_facts(text: Any) -> dict[str, Any]:
+def _same_figure(left: float, right: float) -> bool:
+    """Equal, or one is the other rounded: "32 years" and "31.7 years"."""
+
+    return left == right or abs(left - right) <= 0.05 * max(abs(left), abs(right))
+
+
+def _claim_facts(text: Any, *, skip_limits: bool = False) -> dict[str, Any]:
     """Everything the checks compare: numbers per unit, negated and asserted terms and phrases, quality per noun."""
 
     numbers: dict[str, set[float]] = {}
+    measured: list[tuple[str, float, frozenset[str]]] = []
     negated: dict[str, str] = {}
     asserted: dict[str, str] = {}
     negated_phrases: dict[tuple[str, str], str] = {}
     asserted_phrases: dict[tuple[str, str], str] = {}
     quality: dict[str, dict[str, tuple[str, str]]] = {}
     for tokens, question in _claim_clauses(text):
-        for unit, value in _numeric_claims(tokens):
+        about = frozenset(_quality_root(token) for token in tokens if _is_claim_content(token))
+        for unit, value in _numeric_claims(tokens, skip_limits=skip_limits):
             numbers.setdefault(unit, set()).add(value)
+            # What the figure is about: the other content words of its clause.
+            measured.append((unit, value, about))
         negation_span: set[int] = set()
         for index, token in enumerate(tokens):
             if token in {"not", "never"} or token in _PHRASE_NEGATIONS:
@@ -2439,7 +4120,7 @@ def _claim_facts(text: Any) -> dict[str, Any]:
                 if next_index - index <= 2:
                     asserted_phrases.setdefault((_quality_root(token), _quality_root(next_token)), f"{token} {next_token}")
     return {
-        "numbers": numbers, "negated": negated, "asserted": asserted,
+        "numbers": numbers, "measured": measured, "negated": negated, "asserted": asserted,
         "negated_phrases": negated_phrases, "asserted_phrases": asserted_phrases, "quality": quality,
     }
 
@@ -2451,8 +4132,13 @@ def _format_claim_number(value: float) -> str:
 def factual_contradictions(source: str, title: str, description: str) -> list[dict[str, Any]]:
     """Issues where the title or description states a fact the source denies.
 
-    Three deterministic, local checks: a number with a unit the source gives a
-    different value for ("twenty hours" against "six hours"); a term or phrase
+    ``source`` is the script together with the creator's stated facts
+    (``factual_claims``): a figure the creator gave there is the creator's own.
+
+    Three deterministic, local checks: a number with a unit that the source
+    gives a different value for, about the same thing ("twenty hours of
+    battery" against "battery life is six hours"; "1 billion seconds" does not
+    contradict "one second at each door"); a term or phrase
     the source negates that the copy asserts, or the reverse ("supported"
     against "not supported", "wireless charging" against "no wireless
     charging"); and a quality adjective on a noun the source describes with
@@ -2465,14 +4151,19 @@ def factual_contradictions(source: str, title: str, description: str) -> list[di
     for field, text in (("title", title), ("description", description)):
         if not normalize_unicode(text):
             continue
-        copy = _claim_facts(text)
+        copy = _claim_facts(text, skip_limits=True)
         messages: list[str] = []
-        for unit, values in copy["numbers"].items():
+        for unit, value, about in sorted(copy["measured"], key=lambda item: (item[0], item[1])):
             known = source_facts["numbers"].get(unit) or set()
-            for value in sorted(values):
-                if known and value not in known:
-                    stated = ", ".join(f"{_format_claim_number(item)} {unit}" for item in sorted(known))
-                    messages.append(f'The {field} says "{_format_claim_number(value)} {unit}" where the source says "{stated}".')
+            if not known or any(_same_figure(value, item) for item in known):
+                continue
+            # Only a figure about the same thing is contradicted: the source's
+            # other durations and amounts are about something else.
+            rivals = sorted({other for other_unit, other, context in source_facts["measured"]
+                             if other_unit == unit and about & context})
+            if rivals:
+                stated = ", ".join(f"{_format_claim_number(item)} {unit}" for item in rivals)
+                messages.append(f'The {field} says "{_format_claim_number(value)} {unit}" where the source says "{stated}".')
         for root, word in copy["asserted"].items():
             if root in source_facts["negated"] and root not in source_facts["asserted"]:
                 messages.append(f'The {field} asserts "{word}" where the source says "not {source_facts["negated"][root]}".')

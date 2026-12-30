@@ -158,6 +158,14 @@ class GeminiProviderReliabilityTests(unittest.TestCase):
         self.assertEqual(trace["retries"], 0)
 
 
+# The writer stage's own gate on a quote-only local fallback. The whole quote as the title is the
+# owner's standard, so that alone no longer makes the package YELLOW (gate v3). This is not the
+# verdict the creator sees: the final gate in seo_generator adds "claims_not_verified" whenever no
+# model review read the copy, so a package made without Gemini is never GREEN
+# (tests/test_v3_integration_pipeline.py).
+WRITER_STAGE_VERDICT = "GREEN"
+
+
 class GeminiWriterAndFallbackTests(unittest.TestCase):
     def setUp(self) -> None:
         gemini_client.reset_provider_health()
@@ -189,7 +197,7 @@ class GeminiWriterAndFallbackTests(unittest.TestCase):
             package = build_seo_package("generate seo", self.script, _quote_research(self.script, self.brief), HistoryStore(":memory:"))
         trace = package["generation_trace"]
         self.assertEqual(package["generation_source"], "fallback")
-        self.assertEqual(package["generation_quality"]["verdict"], "YELLOW")
+        self.assertEqual(package["generation_quality"]["verdict"], WRITER_STAGE_VERDICT)
         self.assertEqual(trace["provider_failure_category"], "timeout")
         self.assertEqual(trace["fallback_level"], "deterministic")
         self.assertEqual(trace["gemini_call_count"], 1)
@@ -202,7 +210,7 @@ class GeminiWriterAndFallbackTests(unittest.TestCase):
         with patch.dict(os.environ, environment):
             package = build_seo_package("generate seo", self.script, _quote_research(self.script, self.brief), HistoryStore(":memory:"))
         self.assertEqual(package["generation_source"], "fallback")
-        self.assertEqual(package["generation_quality"]["verdict"], "YELLOW")
+        self.assertEqual(package["generation_quality"]["verdict"], WRITER_STAGE_VERDICT)
         self.assertEqual(package["generation_trace"]["provider_failure_category"], "provider_5xx")
         self.assertEqual(post.call_count, 1)
 
@@ -214,14 +222,14 @@ class GeminiWriterAndFallbackTests(unittest.TestCase):
         with patch.dict(os.environ, {"WIN_ENGINE_GEMINI_API_KEY": "test", "WIN_ENGINE_GEMINI_MODEL": "test"}):
             package = build_seo_package("generate seo", self.script, _quote_research(self.script, self.brief), HistoryStore(":memory:"))
         self.assertEqual(post.call_count, 1)
-        self.assertEqual(package["generation_quality"]["verdict"], "YELLOW")
+        self.assertEqual(package["generation_quality"]["verdict"], WRITER_STAGE_VERDICT)
         self.assertEqual(package["generation_trace"]["provider_failure_category"], "malformed_provider_response")
 
     @patch("win_engine.llm.seo_writer.gemini_client.is_available", return_value=False)
     def test_missing_configuration_uses_fallback_without_provider_loop(self, _available):
         package = build_seo_package("generate seo", self.script, _quote_research(self.script, self.brief), HistoryStore(":memory:"))
         self.assertEqual(package["generation_source"], "fallback")
-        self.assertEqual(package["generation_quality"]["verdict"], "YELLOW")
+        self.assertEqual(package["generation_quality"]["verdict"], WRITER_STAGE_VERDICT)
         self.assertFalse(package["generation_trace"]["gemini_attempted"])
         self.assertEqual(package["generation_trace"]["provider_failure_category"], "authentication_or_configuration")
 
@@ -231,7 +239,7 @@ class GeminiWriterAndFallbackTests(unittest.TestCase):
         with patch.dict(os.environ, {"WIN_ENGINE_GEMINI_API_KEY": "test", "WIN_ENGINE_GEMINI_MODEL": "test"}):
             package = build_seo_package("generate seo", self.script, _quote_research(self.script, self.brief), HistoryStore(":memory:"))
         self.assertEqual(post.call_count, 1)
-        self.assertEqual(package["generation_quality"]["verdict"], "YELLOW")
+        self.assertEqual(package["generation_quality"]["verdict"], WRITER_STAGE_VERDICT)
         self.assertEqual(package["generation_trace"]["provider_failure_category"], "authentication_or_configuration")
 
     def test_instructional_and_comparison_fallback_titles_stay_readable(self):

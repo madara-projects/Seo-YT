@@ -4,6 +4,7 @@ import { Panel } from "@/components/common/Panel";
 import { UnavailableNote } from "@/components/common/States";
 import { humanize } from "@/lib/labels";
 import { asArray, asObject } from "@/lib/utils";
+import { tagDemand, type TagDemand } from "@/lib/tags";
 import type { KeywordResearch, SelectedKeyword } from "@/api/types";
 
 /** Tags shown with their evidence; the full list is in the package itself. */
@@ -14,7 +15,7 @@ const STATUS_LABELS: Record<string, string> = {
   semantic_only: "Script only",
 };
 
-/** The yt/shorts discovery tags are a format choice, not a claim about the subject. */
+/** yt and shorts are the owner's fixed tags: a format choice, not a claim about the subject. */
 function isFormatTag(item: SelectedKeyword): boolean {
   return item.classification === "platform_format";
 }
@@ -24,10 +25,19 @@ function matches(item: SelectedKeyword): number {
   return Number.isFinite(count) && count > 0 ? count : 0;
 }
 
+const DEMAND_NOTE: Record<TagDemand, string> = {
+  searched: "Viewers type this on YouTube",
+  not_found: "Not found in search suggestions",
+  not_asked: "Search suggestions not checked",
+};
+
 function tagNote(item: SelectedKeyword): string {
-  if (isFormatTag(item)) return "Format tag";
+  if (isFormatTag(item)) return "Your fixed tag";
   const count = matches(item);
-  return count ? `Matched ${count} sampled ${count === 1 ? "result" : "results"}` : "From the script only";
+  const sampled = count ? `Matched ${count} sampled ${count === 1 ? "result" : "results"}` : "From the script only";
+  // What viewers type is said first when the run looked it up; older runs have only the sample.
+  const demand = tagDemand(item.demand_state);
+  return demand ? `${DEMAND_NOTE[demand]} · ${sampled.charAt(0).toLowerCase()}${sampled.slice(1)}` : sampled;
 }
 
 /**
@@ -85,7 +95,8 @@ export function KeywordResearchPanel({ research }: { research: KeywordResearch |
           )}
           <p className="text-xs leading-relaxed text-muted-foreground">
             The YouTube Data API returns sampled matching results, not keyword search volume, so no
-            tag is ranked by how often it is searched.
+            tag is ordered by how often it is searched. YouTube itself says tags play a minimal role in
+            discovery; yt and shorts are your fixed tags and are never scored.
           </p>
         </div>
       )}

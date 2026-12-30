@@ -5,13 +5,23 @@ import type {
   AiShortsPlan,
   AiShortsPromptSection,
   AiShortsShot,
-  QualityNote,
 } from "@/api/aiShortsTypes";
 import type { EvidenceTone } from "@/components/common/EvidenceChip";
 import { LANGUAGE_OPTIONS } from "./creatorConstants";
+import { CHECK_NAME, NOT_VERIFIED_CODE, gateNotes, gateVerdict, gateView, notesBySeverity } from "./gate";
+import { DEFAULT_TARGET_CHANNEL, targetChannelBlocker, type TargetChannelChoice } from "./targetChannel";
 import { asArray } from "./utils";
 
 /** The limits mirror the backend's request model, so a 422 is caught in the field. */
+/**
+ * The most Gemini calls one AI Shorts plan can make: `MAX_GEMINI_CALLS` in
+ * win_engine/generation/ai_shorts.py (three for the plan, four for the upload
+ * package, the fourth being the model review of the final copy).
+ */
+export const AI_SHORTS_MAX_GEMINI_CALLS = 7;
+/** The line under the "Write Flow prompts" button when nothing blocks it. */
+export const AI_SHORTS_COST_NOTE = `Uses up to ${AI_SHORTS_MAX_GEMINI_CALLS} Gemini calls. No YouTube Data API quota; tags are checked against free YouTube search suggestions.`;
+
 export const QUOTE_MIN = 6;
 export const QUOTE_MAX = 400;
 export const MOOD_MAX = 200;
@@ -27,7 +37,7 @@ export const DEFAULT_PARTS = 2;
  */
 export const AI_SHORTS_LANGUAGE_OPTIONS = LANGUAGE_OPTIONS.filter((option) => option.value !== "auto");
 
-export interface AiShortsFormValues {
+export interface AiShortsFormValues extends TargetChannelChoice {
   quote: string;
   moodHint: string;
   parts: number;
@@ -39,6 +49,8 @@ export const aiShortsFormDefaults: AiShortsFormValues = {
   moodHint: "",
   parts: DEFAULT_PARTS,
   language: "english",
+  // Which channel the Short is for: the connected one unless the creator names another.
+  ...DEFAULT_TARGET_CHANNEL,
 };
 
 /** "1 part · 8 s", "2 parts · 16 s". A saved plan passes the server's own total, null when unknown ("2 parts · —"). */
@@ -51,13 +63,15 @@ export function partsLabel(parts: number, totalSeconds: number | null = parts * 
  * Why "Write Flow prompts" can't run yet, in words, or null when it can. The
  * button is disabled rather than left to fail, so the reason is shown beside it.
  */
-export function quoteBlocker(values: Pick<AiShortsFormValues, "quote" | "moodHint">): string | null {
+export function quoteBlocker(
+  values: Pick<AiShortsFormValues, "quote" | "moodHint"> & Partial<TargetChannelChoice>,
+): string | null {
   const quote = values.quote.trim();
   if (!quote) return "Type the quote first.";
   if (quote.length < QUOTE_MIN) return `The quote needs at least ${QUOTE_MIN} characters.`;
   if (quote.length > QUOTE_MAX) return `Shorten the quote to ${QUOTE_MAX} characters or fewer.`;
   if (values.moodHint.trim().length > MOOD_MAX) return `Shorten the mood or scene wish to ${MOOD_MAX} characters or fewer.`;
-  return null;
+  return targetChannelBlocker(values);
 }
 
 /** "Text to video" for the first part; "Extend Part 1" for the next. */
@@ -205,25 +219,55 @@ export function checkFindings(checks: AiShortsChecks | undefined): CheckFinding[
   return [...read(checks?.issues, "issue"), ...read(checks?.warnings, "warning")];
 }
 
-/** The package quality notes as findings. A YELLOW or RED verdict that lists none still counts once. */
+/**
+ * The accuracy and rules check's notes as findings, by their own severity: a
+ * note marked "info" is information, so it is not a thing to check. A YELLOW
+ * or RED verdict that lists nothing to check still counts once.
+ */
 export function packageFindings(quality: AiShortsGenerationQuality | undefined): CheckFinding[] {
+  const notes = notesBySeverity(quality);
   const findings: CheckFinding[] = [
-    ...qualityNotes(quality?.issues).map((text) => ({ severity: "issue" as const, part: null, text: asSentence(text) })),
-    ...qualityNotes(quality?.warnings).map((text) => ({ severity: "warning" as const, part: null, text: asSentence(text) })),
+    ...notes.issues.map((note) => ({ severity: "issue" as const, part: null, text: asSentence(note.text) })),
+    ...notes.warnings.map((note) => ({ severity: "warning" as const, part: null, text: asSentence(note.text) })),
   ];
-  const verdict = String(quality?.verdict ?? "").toUpperCase();
+  const verdict = gateVerdict(quality);
+  // A passing verdict whose wording nobody verified is a thing to check, even when the gate added no note for it.
+  const unverified =
+    verdict !== "RED" &&
+    gateView(quality).accuracy.status === "not_verified" &&
+    ![...notes.issues, ...notes.warnings].some((note) => note.code === NOT_VERIFIED_CODE);
+  if (unverified) {
+    findings.push({
+      severity: "warning",
+      part: null,
+      text: "The model review did not check the title and description against the quote, so read them against it yourself.",
+    });
+  }
   if (!findings.length && verdict === "RED") {
-    findings.push({ severity: "issue", part: null, text: "The package failed its quality check." });
+    findings.push({ severity: "issue", part: null, text: `The package failed its ${CHECK_NAME.toLowerCase()}.` });
   } else if (!findings.length && verdict === "YELLOW") {
-    findings.push({ severity: "warning", part: null, text: "The quality check asks for a review before you upload." });
+    findings.push({
+      severity: "warning",
+      part: null,
+      text: `The ${CHECK_NAME.toLowerCase()} asks for a review before you upload.`,
+    });
   }
   return findings;
 }
 
+/** The pill when the prompts are clean and no accuracy and rules check ran on the package. */
+export const PACKAGE_NOT_CHECKED_LABEL = "Package not checked";
+
+/** The pill when the package was only ever checked by the older format-only rules. */
+export const FORMAT_ONLY_LABEL = "Format-only check";
+
 /**
- * The plan's one status, over the prompts' checks and the package's quality
- * notes: ready only when both are clean, else how many things to check (a
- * failure if any is an issue).
+ * The plan's one status, over the prompts' checks and the package's verdict.
+ * "Ready" needs clean prompts and a GREEN verdict of the accuracy-checking
+ * gate with the wording verified. A failed package carries the verdict's own
+ * label; a package nobody checked, or checked only by the older format
+ * rules, says so and is never drawn as ready. Otherwise: how many things to
+ * check (a failure if any is an issue).
  */
 export function planStatus(
   checks: AiShortsChecks | undefined,
@@ -232,9 +276,18 @@ export function planStatus(
   const findings = [...checkFindings(checks), ...packageFindings(quality)];
   const count = findings.length;
   const failed = checks?.passed === false || findings.some((finding) => finding.severity === "issue");
+  const view = gateView(quality);
+  // A failed package is named by the verdict's one label, the same words as on the check itself.
+  if (view.verdict === "RED") return { label: view.chip.label, tone: "bad", count };
   if (count) return { label: `${count} ${count === 1 ? "thing" : "things"} to check`, tone: failed ? "bad" : "warn", count };
   if (failed) return { label: "Checks failed", tone: "bad", count };
   if (!checks) return { label: "Checks unavailable", tone: "neutral", count };
+  // Clean prompts say nothing about the package: no check is not a pass, and
+  // the older rules only ever read the format.
+  if (!view.checked) return { label: PACKAGE_NOT_CHECKED_LABEL, tone: "neutral", count };
+  if (view.legacy) return { label: FORMAT_ONLY_LABEL, tone: "warn", count };
+  // Only a verdict of the accuracy-checking gate that is GREEN with the wording verified is ready.
+  if (view.verdict !== "GREEN" || view.accuracy.status !== "verified") return { label: view.chip.label, tone: "warn", count };
   return { label: "Ready", tone: "ok", count };
 }
 
@@ -292,48 +345,13 @@ export function sourceChip(source: string | undefined): { label: string; tone: E
 }
 
 /**
- * The package's quality verdict, in the Creator's vocabulary: a passed check
- * is a local heuristic, a failed one is a failure, and none is not a pass.
+ * The gate's issues and warnings as sentences, whatever shape the backend sent
+ * them in. A note the gate marked "info" decides nothing and is left out, so
+ * no caller can print it as a warning; `notesBySeverity` (lib/gate) returns
+ * those separately.
  */
-export function verdictChip(verdict: string | undefined): { label: string; tone: EvidenceTone } {
-  switch (String(verdict ?? "").toUpperCase()) {
-    case "GREEN":
-      return { label: "Passed quality check", tone: "warn" };
-    case "YELLOW":
-      return { label: "Quality check: review warnings", tone: "warn" };
-    case "RED":
-      return { label: "Failed quality check", tone: "bad" };
-    default:
-      return { label: "Quality not checked", tone: "neutral" };
-  }
-}
-
-/** What the verdict means for the creator, in one sentence. */
-export function verdictSummary(verdict: string | undefined): string {
-  switch (String(verdict ?? "").toUpperCase()) {
-    case "GREEN":
-      return "The title, description and tags stay true to the quote.";
-    case "YELLOW":
-      return "Usable, with notes to read before you upload.";
-    case "RED":
-      return "Fix the notes below before you upload.";
-    default:
-      return "No quality check ran on this package.";
-  }
-}
-
-/** The quality gate's notes as sentences, whatever shape the backend sent them in. */
 export function qualityNotes(items: unknown): string[] {
-  return [...new Set(asArray<QualityNote>(items)
-    .map((item) => {
-      if (typeof item === "string") return item.trim();
-      if (item && typeof item === "object") {
-        const text = item.message ?? item.reason ?? item.code;
-        return text ? String(text).trim() : JSON.stringify(item);
-      }
-      return "";
-    })
-    .filter(Boolean))];
+  return [...new Set(gateNotes(items, "warning").filter((note) => note.severity !== "info").map((note) => note.text))];
 }
 
 /** The primary title first, then the variants, with repeats removed. */

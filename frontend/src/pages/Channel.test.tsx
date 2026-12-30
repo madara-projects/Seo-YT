@@ -149,6 +149,42 @@ describe("ChannelPage", () => {
     expect(firstTitle()).toHaveTextContent("Breakout upload");
   });
 
+  it("reads a 28-day zero as 'no analytics yet' when every upload is newer than the reported days", async () => {
+    // A new channel: Analytics has reported up to 23 Sep, and both uploads came after.
+    status = connected(minutesAgo(1), {
+      ...SYNC,
+      current_28_days: { views: 0, estimatedMinutesWatched: 0, averageViewDuration: 0, subscribersGained: 0 },
+      previous_28_days: {},
+      recent_videos: {
+        rows: [
+          { video_id: "aaaaaaaaaa1", title: "First upload", published_at: "2026-09-26T10:00:00Z", views: 310, likes: 4, comments: 0 },
+          { video_id: "aaaaaaaaaa2", title: "Second upload", published_at: "2026-09-27T10:00:00Z", views: 122, likes: 1, comments: 0 },
+        ],
+      },
+    });
+    renderChannel();
+
+    await screen.findByRole("heading", { name: "Studio Fixture Channel" });
+    const views = document.querySelector('[data-stat="Views (28 days)"]') as HTMLElement;
+    expect(within(views).getByText("No analytics yet")).toBeInTheDocument();
+    expect(views).toHaveTextContent(/every upload in the last sync is newer/);
+    expect(within(views).queryByText("0")).not.toBeInTheDocument();
+  });
+
+  it("keeps a real 28-day zero as zero when an upload is old enough to have been reported", async () => {
+    status = connected(minutesAgo(1), {
+      ...SYNC,
+      current_28_days: { views: 0, estimatedMinutesWatched: 0, averageViewDuration: 0, subscribersGained: 0 },
+      previous_28_days: {},
+    });
+    renderChannel();
+
+    await screen.findByRole("heading", { name: "Studio Fixture Channel" });
+    const views = document.querySelector('[data-stat="Views (28 days)"]') as HTMLElement;
+    expect(within(views).getByText("0")).toBeInTheDocument();
+    expect(within(views).queryByText("No analytics yet")).not.toBeInTheDocument();
+  });
+
   it("treats an empty Analytics window as unavailable rather than zero", async () => {
     status = connected(minutesAgo(1), { ...SYNC, current_28_days: {}, previous_28_days: {} });
     renderChannel();
@@ -211,6 +247,133 @@ describe("ChannelPage", () => {
     expect(await screen.findByText("Largest sample size reached")).toBeInTheDocument();
     expect(screen.getByText("Large sample (20+ videos)")).toBeInTheDocument();
     expect(screen.queryByText(/Unavailable\s*needed/)).not.toBeInTheDocument();
+  });
+
+  // `learning_summary` (feedback/channel_learning.py) for a cohort of Shorts with no pattern.
+  const SHORT_A = {
+    video_id: "aaaaaaaaaa1",
+    title: "Quiet upload",
+    views: 1_200,
+    views_per_day: 1_107.7,
+    views_per_covered_day: 1_107.7,
+    comparison_measure: "window_total_views",
+    comparison_value: 1_200,
+    snapshot_window: "24h",
+  };
+  const NO_PATTERN_LEARNING = {
+    sample_size: 45,
+    compared_sample_size: 45,
+    learning_allowed: true,
+    comparison_measure: "window_total_views",
+    comparison_measure_label: "total views in the completed window",
+    pattern_found: false,
+    best_videos: [],
+    weakest_videos: [],
+    recent_videos: [SHORT_A],
+    examples_label: "recent videos, no reliable pattern",
+    recommendation: "No linked-video pattern was applied: the leading three videos' lead is one chance alone produces.",
+  };
+
+  it("lists recent videos under the backend's own label, on the measure they were compared on", async () => {
+    status = connected(minutesAgo(1), { ...SYNC, video_learning: NO_PATTERN_LEARNING });
+    renderChannel();
+
+    const examples = await screen.findByTestId("learning-examples");
+    expect(examples).toHaveAttribute("data-examples", "recent");
+    expect(screen.getByRole("heading", { name: "Recent linked videos" })).toBeInTheDocument();
+    expect(screen.queryByRole("heading", { name: /leading/i })).not.toBeInTheDocument();
+    expect(within(examples).getByTestId("examples-label")).toHaveTextContent(
+      "Recent videos, no reliable pattern. Listed newest first, not by result: this is not a ranking.",
+    );
+    // A Short is compared on its window's total views, so that is the figure shown, not views per day.
+    expect(examples).toHaveTextContent("1,200 total views in the completed window · 24h");
+    expect(examples).not.toHaveTextContent(/views\/day|per day/);
+  });
+
+  it("lists the top of the compared videos under the backend's label, and calls nothing a winner", async () => {
+    status = connected(minutesAgo(1), {
+      ...SYNC,
+      video_learning: {
+        ...NO_PATTERN_LEARNING,
+        top_videos: [{ ...SHORT_A, video_id: "top1", title: "Loud upload" }],
+        top_videos_label: "top videos by views (no claim that anything they share caused it)",
+      },
+    });
+    renderChannel();
+
+    const lists = await screen.findAllByTestId("learning-examples");
+    expect(lists.map((list) => list.getAttribute("data-examples"))).toEqual(["recent", "top"]);
+    const top = lists[1]!;
+    expect(screen.getByRole("heading", { name: "Top of the compared videos" })).toBeInTheDocument();
+    expect(within(top).getByTestId("examples-label")).toHaveTextContent(
+      "Top videos by views (no claim that anything they share caused it). Every sorted list has a top: this describes past videos, says nothing about why, and is not a forecast.",
+    );
+    expect(top).toHaveTextContent("Loud upload");
+    for (const list of lists) expect(list).not.toHaveTextContent(/winning|winner|best.perform|formula|leading/i);
+  });
+
+  it("an older sync's best_videos are listed without the retired test's claim", async () => {
+    status = connected(minutesAgo(1), {
+      ...SYNC,
+      video_learning: {
+        ...NO_PATTERN_LEARNING,
+        recent_videos: [],
+        pattern_found: true,
+        best_videos: [SHORT_A],
+        examples_label: "leading videos: their lead passed the chance test",
+      },
+    });
+    renderChannel();
+
+    const examples = await screen.findByTestId("learning-examples");
+    expect(examples).toHaveAttribute("data-examples", "top");
+    expect(examples).not.toHaveTextContent(/leading|passed the chance test/i);
+    expect(examples).toHaveTextContent("no claim that anything they share caused it");
+  });
+
+  it("shows no example videos when the sync carries none", async () => {
+    status = connected(minutesAgo(1));
+    renderChannel();
+    await screen.findByText("Breakout upload");
+    expect(screen.queryByTestId("learning-examples")).not.toBeInTheDocument();
+  });
+
+  it("asks for a reconnect when Google refused the saved sign-in, and dates the last sync", async () => {
+    // Synced 7 Nov, refused since: the live case of an OAuth app in Testing mode.
+    status = {
+      ...connected("2026-11-07T04:30:00Z"),
+      reconnect_required: true,
+      auth_failed_at: "2026-11-08T05:00:00+00:00",
+    };
+    renderChannel();
+
+    const notice = (await screen.findByRole("heading", { name: "Reconnect needed" })).closest("section") as HTMLElement;
+    expect(within(notice).getByRole("link", { name: /Reconnect YouTube channel/ })).toHaveAttribute(
+      "href",
+      "/youtube/channel/connect?return_to=%2Fchannel",
+    );
+    expect(within(notice).getByText(/Google refused the saved YouTube sign-in on 8 Nov 2026/)).toBeInTheDocument();
+    expect(within(notice).getByText(/from the last sync on 7 Nov 2026 and are not current/)).toBeInTheDocument();
+    expect(within(notice).getByText(/probably in Testing mode/)).toHaveTextContent(/In production/);
+
+    // The last sync's numbers stay, labelled as the last sync, never "Synced … ago".
+    expect(screen.getByRole("heading", { name: "Studio Fixture Channel" })).toBeInTheDocument();
+    expect(screen.getByText(/Last synced .* · not current/)).toBeInTheDocument();
+    expect(screen.queryByText(/^Synced /)).not.toBeInTheDocument();
+    // A refresh can only be refused again: none is offered or started.
+    expect(screen.queryByRole("button", { name: "Refresh analytics" })).not.toBeInTheDocument();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(refreshCalls()).toBe(0);
+  });
+
+  it("shows the reconnect notice instead of waiting for a first sync that cannot happen", async () => {
+    status = { ...connected(minutesAgo(1)), latest_sync: null, reconnect_required: true, auth_failed_at: null };
+    renderChannel();
+
+    expect(await screen.findByRole("heading", { name: "Reconnect needed" })).toBeInTheDocument();
+    expect(screen.getByText(/Google refused the saved YouTube sign-in, so/)).toBeInTheDocument();
+    expect(screen.queryByText(/waiting for the first sync/)).not.toBeInTheDocument();
+    expect(refreshCalls()).toBe(0);
   });
 
   it("refreshes a stale sync once per session", async () => {

@@ -1,10 +1,14 @@
 import { describe, expect, it } from "vitest";
 import {
+  averageWordingScore,
+  heuristicRankingNote,
+  lastSyncCaption,
   linkedWatchCaption,
   opportunityText,
   riskTone,
   roundOpportunity,
   roundTitleScore,
+  runsScopeNote,
   savedAnalysesCaption,
   titleScoreText,
   watchTimeSource,
@@ -159,5 +163,62 @@ describe("watchTimeSource", () => {
     expect(
       linkedWatchCaption({ estimated_watch_minutes: 132, linked_videos_count: 19, linked_videos_with_watch_time: 4 }),
     ).toBe("Across 4 of your 19 linked videos, at each video's highest snapshot — not a 28-day channel total.");
+  });
+});
+
+describe("lastSyncCaption", () => {
+  it("dates a figure from a sync that can no longer be refreshed and says it is not current", () => {
+    const caption = lastSyncCaption("28-day channel views", "2026-11-07T04:30:00Z");
+    expect(caption).toBe(
+      `28-day channel views from the last sync on ${shortDate("2026-11-07T04:30:00Z")}. Not current: reconnect the channel to update it.`,
+    );
+    expect(caption).not.toMatch(/ago/);
+    expect(lastSyncCaption("Total estimated watch time", null)).toBe(
+      "Total estimated watch time from the last sync. Not current: reconnect the channel to update it.",
+    );
+  });
+});
+
+describe("what a ranking by the wording heuristic says about itself", () => {
+  // As `HistoryStore.learning_summary` and `learning_engine._winning_patterns` send it.
+  const note =
+    "Angles and titles are ranked by this tool's title-wording score, which is computed from wording only, never from views. It is not a record of what performed on your channel.";
+
+  it("uses the backend's own sentence: ranking_note, else label, else note", () => {
+    expect(heuristicRankingNote({ basis: "wording_heuristic_ranking", performance_evidence: false, ranking_note: note })).toBe(note);
+    expect(
+      heuristicRankingNote({
+        basis: "wording_heuristic_ranking",
+        performance_evidence: false,
+        label: "Wording-heuristic ranking: computed from title wording only, never from views.",
+      }),
+    ).toBe("Wording-heuristic ranking: computed from title wording only, never from views.");
+    expect(heuristicRankingNote({ note: " The title-wording score is this tool's own heuristic. " })).toBe(
+      "The title-wording score is this tool's own heuristic.",
+    );
+  });
+
+  it("says nothing when there is none, and never repeats text from a record that claims performance evidence", () => {
+    expect(heuristicRankingNote({})).toBe("");
+    expect(heuristicRankingNote(undefined)).toBe("");
+    expect(heuristicRankingNote({ ranking_note: "   ", label: 7 })).toBe("");
+    expect(heuristicRankingNote({ performance_evidence: true, ranking_note: "These angles got the most views." })).toBe("");
+  });
+
+  it("runsScopeNote: the first block's own sentence on which saved packages the averages cover", () => {
+    // seo_generator._RUNS_SCOPE_NOTE
+    const scope =
+      "Averages cover every package saved in this tool, whichever channel it was for. They compare wording scores only; no published video's result is read.";
+    expect(runsScopeNote({ runs_scope: "all_saved_packages", runs_scope_note: scope } as { runs_scope_note?: unknown })).toBe(scope);
+    expect(runsScopeNote({}, { runs_scope_note: ` ${scope} ` })).toBe(scope);
+    expect(runsScopeNote({ runs_scope_note: "  " }, null, undefined, { runs_scope_note: 7 })).toBe("");
+    expect(runsScopeNote()).toBe("");
+  });
+
+  it("reads an angle's average under its newer name, else the older one", () => {
+    expect(averageWordingScore({ avg_title_wording_score: 7.4, avg_title_score: 1 })).toBe(7.4);
+    expect(averageWordingScore({ avg_title_score: 6.2 })).toBe(6.2);
+    expect(averageWordingScore({ avg_title_wording_score: null, avg_title_score: null })).toBeNull();
+    expect(averageWordingScore(undefined)).toBeUndefined();
   });
 });

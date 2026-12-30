@@ -10,6 +10,7 @@ from datetime import datetime, timezone
 
 from win_engine.feedback.audit_experiment_store import AuditExperimentStore
 from win_engine.feedback.history_store import HistoryStore
+from win_engine.feedback.migrations import ClosingConnection
 
 
 class AuditFixture(unittest.TestCase):
@@ -137,7 +138,7 @@ class AuditPeerCohortTests(AuditFixture):
 
 class AuditPrePublishResearchTests(AuditFixture):
     def research_at(self, run_id: int, *captured: str) -> None:
-        with sqlite3.connect(self.path) as connection:
+        with sqlite3.connect(self.path, factory=ClosingConnection) as connection:
             idea_id = connection.execute(
                 "INSERT INTO content_ideas(topic,analysis_run_id,created_at,updated_at) VALUES('topic',?,'t','t')", (run_id,)
             ).lastrowid

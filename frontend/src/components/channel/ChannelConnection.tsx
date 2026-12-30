@@ -13,6 +13,7 @@ import {
 import { Button } from "@/components/ui/button";
 import { ConfirmDialog } from "@/components/common/ConfirmDialog";
 import { cn } from "@/lib/utils";
+import { shortDate } from "@/lib/historyFormat";
 import { channelConnectUrl } from "@/hooks/useSystem";
 import type { OAuthNotice } from "@/hooks/useOAuthReturn";
 
@@ -140,6 +141,57 @@ export function ConnectChannelCard({
         </div>
       </div>
     </div>
+  );
+}
+
+/**
+ * A saved channel whose sign-in Google refused: nothing syncs until it is
+ * connected again. Shown instead of a healthy "Connected", with the same
+ * connect action, and the usual cause of a sign-in that expires every week.
+ */
+export function ReconnectChannelNotice({
+  returnTo,
+  refusedAt,
+  lastSyncedAt,
+}: {
+  returnTo: "/settings" | "/channel";
+  /** When Google refused the saved sign-in (ISO). */
+  refusedAt?: string | null;
+  /** The last sync that worked, whose numbers may still be shown (ISO). */
+  lastSyncedAt?: string | null;
+}) {
+  return (
+    <section
+      aria-labelledby="reconnect-needed-title"
+      className="space-y-4 rounded-2xl border border-tone-warn-border bg-tone-warn-bg p-5"
+    >
+      <div className="flex items-start gap-3">
+        <TriangleAlert className="mt-0.5 size-4 shrink-0 text-tone-warn" aria-hidden="true" />
+        <div className="space-y-1.5">
+          <h3 id="reconnect-needed-title" className="text-[0.8125rem] font-semibold text-foreground">
+            Reconnect needed
+          </h3>
+          <p className="text-[0.8125rem] leading-relaxed text-muted-foreground">
+            Google refused the saved YouTube sign-in{refusedAt ? ` on ${shortDate(refusedAt)}` : ""}, so
+            channel data can't be refreshed until you connect the channel again.
+            {lastSyncedAt
+              ? ` The numbers below are from the last sync on ${shortDate(lastSyncedAt)} and are not current.`
+              : ""}
+          </p>
+          <p className="text-xs leading-relaxed text-muted-foreground">
+            If this happens every week, your Google Cloud OAuth app is probably in Testing mode, where
+            Google ends sign-ins after 7 days. Publishing the app (status “In production” on its OAuth
+            consent screen) stops the weekly expiry.
+          </p>
+        </div>
+      </div>
+      <Button variant="gradient" asChild>
+        <a href={channelConnectUrl(returnTo)}>
+          <Youtube aria-hidden="true" />
+          Reconnect YouTube channel
+        </a>
+      </Button>
+    </section>
   );
 }
 

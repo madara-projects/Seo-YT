@@ -7,12 +7,14 @@ import { useScoreCalibration } from "@/hooks/useScoreCalibration";
 import { asArray, formatNumber } from "@/lib/utils";
 import { windowLabel } from "@/lib/auditFormat";
 import { ideaFormatLabel, ideaLanguageLabel } from "@/lib/ideaFormat";
-import { EXCLUSION_LABEL, RECOMMENDATION_LABEL, calibrationStatus } from "@/lib/opportunityFormat";
+import {
+  RECOMMENDATION_LABEL,
+  calibrationHalfText,
+  calibrationOutcomeHeading,
+  calibrationStatus,
+  exclusionLabel,
+} from "@/lib/opportunityFormat";
 import type { CalibrationGroup } from "@/api/opportunityTypes";
-
-function median(value: number | null | undefined): string {
-  return typeof value === "number" && Number.isFinite(value) ? formatNumber(Math.round(value)) : "n/a";
-}
 
 function Group({ group }: { group: CalibrationGroup }) {
   const higher = group.higher_scoring ?? {};
@@ -24,8 +26,7 @@ function Group({ group }: { group: CalibrationGroup }) {
           {ideaFormatLabel(group.format)} · {ideaLanguageLabel(group.language)} · {formatNumber(group.sample_size)} video(s)
         </p>
         <p>
-          Higher-scoring: median {median(higher.median_views)} views ({formatNumber(higher.sample_size)}) ·
-          Lower-scoring: median {median(lower.median_views)} views ({formatNumber(lower.sample_size)})
+          Higher-scoring: {calibrationHalfText(higher, group)} · Lower-scoring: {calibrationHalfText(lower, group)}
         </p>
         <p>
           {typeof group.spearman_rho === "number"
@@ -93,7 +94,7 @@ export function ScoreCalibrationCard({ className }: { className?: string }) {
           {groups.length ? (
             <div className="space-y-2">
               <p className="text-xs font-medium text-foreground">
-                {data?.outcome_label ?? "Views at the same completed window"}, by format and language
+                {calibrationOutcomeHeading(data?.outcome_label)}
               </p>
               <ul className="grid gap-2 lg:grid-cols-2">
                 {groups.map((group) => (
@@ -113,7 +114,7 @@ export function ScoreCalibrationCard({ className }: { className?: string }) {
             {excluded.length ? (
               <p>
                 Left out:{" "}
-                {excluded.map(([reason, count]) => `${formatNumber(count)} ${EXCLUSION_LABEL[reason] ?? reason}`).join(" · ")}
+                {excluded.map(([reason, count]) => `${formatNumber(count)} ${exclusionLabel(reason)}`).join(" · ")}
               </p>
             ) : null}
             <ul className="list-disc space-y-0.5 pl-4">

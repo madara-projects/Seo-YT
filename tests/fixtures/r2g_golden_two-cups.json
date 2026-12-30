@@ -1,0 +1,135 @@
+{
+ "name": "two-cups",
+ "source": "Live run of 24 Dec 2026 on the running app (scratchpad/seoyt/live1) and the creator's spec.json.",
+ "kind": "quote",
+ "target_channel": "",
+ "request": {
+  "video_format": "youtube_shorts",
+  "language": "english",
+  "video_language": "english",
+  "region": "global",
+  "title_style": "balanced",
+  "voice_over": "present",
+  "script": "I made yours first. Two sugars. I even turned the mug, so the chip was facing away from where you'd drink. Then I carried both cups to the table. I'd already set yours down, before I remembered. Christmas isn't lonely because I'm alone. It's lonely because you used to be here.",
+  "duration_seconds": 28,
+  "visual_requirements": "80s anime style animated Short",
+  "unique_angle": "On Christmas night he makes two cups out of habit, turns the chip away from where she drinks, then remembers she is gone",
+  "target_audience": "people missing someone at Christmas",
+  "viewer_promise": "Feel understood if someone is missing this Christmas",
+  "thumbnail_idea": "One cup in front of an empty chair: I STILL MADE TWO CUPS",
+  "content_constraints": "Use the quote word for word. Keep it sad and honest. No advice, no self-help promises, no claims about results. Released on Christmas Day. Do not say whether she died or left.",
+  "exact_quote": "Christmas isn't lonely because I'm alone. It's lonely because you used to be here.",
+  "on_screen_text": "Christmas isn't lonely because I'm alone. It's lonely because you used to be here."
+ },
+ "writer_answers": [
+  {
+   "title": "Christmas isn't lonely because I'm alone. It's lonely because you used to be here.",
+   "variants": [
+    "Christmas isn't lonely because I'm alone. It's lonely because you used to be here.",
+    "When Christmas hurts not because you're alone, but because they used to be here.",
+    "Making two cups out of habit because you used to be here for Christmas.",
+    "Do you still find yourself setting down two cups out of habit?"
+   ],
+   "description": "Christmas isn't lonely because I'm alone. It's lonely because you used to be here.\n\nFor anyone missing someone this Christmas.",
+   "tags": [
+    "alone quotes",
+    "feeling alone quotes",
+    "loneliness quotes",
+    "missing a partner",
+    "missing someone",
+    "lonely christmas"
+   ],
+   "hashtags": [
+    "#quotes",
+    "#loneliness"
+   ]
+  },
+  {
+   "title": "Christmas isn't lonely because I'm alone. It's lonely because you used to be here.",
+   "variants": [
+    "Christmas isn't lonely because I'm alone. It's lonely because you used to be here.",
+    "When Christmas hurts not because you're alone, but because they used to be here.",
+    "Making two cups out of habit because you used to be here for Christmas.",
+    "Do you still find yourself setting down two cups out of habit?"
+   ],
+   "description": "Christmas isn't lonely because I'm alone. It's lonely because you used to be here.\n\nFor anyone missing someone this Christmas.",
+   "tags": [
+    "alone quotes",
+    "feeling alone quotes",
+    "loneliness quotes",
+    "missing a partner",
+    "missing someone",
+    "lonely christmas"
+   ],
+   "hashtags": [
+    "#quotes",
+    "#loneliness"
+   ]
+  }
+ ],
+ "live": {
+  "verdict": "GREEN",
+  "title": "Christmas isn't lonely because I'm alone. It's lonely because you used to be here.",
+  "title_variants": [
+   "Christmas isn't lonely because I'm alone. It's lonely because you used to be here.",
+   "When Christmas hurts not because you're alone, but because they used to be here.",
+   "Making two cups out of habit because you used to be here for Christmas.",
+   "Do you still find yourself setting down two cups out of habit?"
+  ],
+  "rejected_titles": [],
+  "description": "Christmas isn't lonely because I'm alone. It's lonely because you used to be here.\n\nFor anyone missing someone this Christmas.\n\n#quotes #loneliness #shorts",
+  "tags": [
+   "alone quotes",
+   "feeling alone quotes",
+   "loneliness quotes",
+   "missing a partner",
+   "missing someone",
+   "lonely christmas",
+   "yt",
+   "shorts"
+  ],
+  "hashtags": [
+   "#quotes",
+   "#loneliness",
+   "#shorts"
+  ],
+  "thumbnail_texts": [
+   "STILL MADE TWO CUPS",
+   "LONELY CHRISTMAS",
+   "MAKING TWO CUPS OUT",
+   "DOWN TWO CUPS OUT"
+  ],
+  "accuracy_rejected": []
+ },
+ "as_fact": {
+  "titles": [],
+  "description": ""
+ },
+ "owner_final": {
+  "title": "Christmas isn't lonely because I'm alone. It's lonely because you used to be here. 💔",
+  "other_titles": [
+   "A lonely Christmas when someone used to be here",
+   "Making two cups for Christmas out of habit ☕"
+  ],
+  "description": "Christmas isn't lonely because I'm alone. It's lonely because you used to be here.\n\nFor anyone missing someone this Christmas.\n\n#shorts #christmas #quotes\n\nPiano: \"Salamander Grand Piano V3\" by Alexander Holm, CC BY 3.0 (https://creativecommons.org/licenses/by/3.0/).\nVoice made with Pocket TTS by Kyutai, CC BY 4.0 (https://creativecommons.org/licenses/by/4.0/), voices from the VCTK Corpus (University of Edinburgh), CC BY 4.0.",
+  "hashtags": [
+   "#shorts",
+   "#christmas",
+   "#quotes"
+  ],
+  "tags": [
+   "lonely christmas",
+   "christmas alone",
+   "alone on christmas",
+   "missing someone at christmas",
+   "missing you at christmas",
+   "first christmas without you",
+   "sad christmas",
+   "missing someone",
+   "loneliness quotes",
+   "feeling alone quotes",
+   "yt",
+   "shorts"
+  ]
+ }
+}

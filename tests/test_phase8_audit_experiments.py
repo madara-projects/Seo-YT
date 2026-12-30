@@ -11,7 +11,7 @@ from win_engine.analysis.audit_experiment import compare_experiment
 from win_engine.core.schemas import CreateStructuredExperimentRequest
 from win_engine.feedback.audit_experiment_store import AuditExperimentStore
 from win_engine.feedback.history_store import HistoryStore
-from win_engine.feedback.migrations import CURRENT_SCHEMA_VERSION, prepare_database
+from win_engine.feedback.migrations import CURRENT_SCHEMA_VERSION, ClosingConnection, prepare_database
 
 
 class Phase8Fixture(unittest.TestCase):
@@ -72,7 +72,7 @@ class Phase8MigrationTests(Phase8Fixture):
 
     def test_v5_to_v6_backup_preserves_existing_history(self):
         run_id, _, _ = self.add_video()
-        with sqlite3.connect(self.path) as c:
+        with sqlite3.connect(self.path, factory=ClosingConnection) as c:
             for table in ("experiment_result_snapshots", "experiment_video_assignments", "experiments", "published_video_audits"):
                 c.execute(f"drop table {table}")
             c.execute("delete from schema_migrations where version=6")

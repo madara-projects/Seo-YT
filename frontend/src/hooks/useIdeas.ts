@@ -86,6 +86,13 @@ export function useResearchIdea(ideaId: number) {
   });
 }
 
+/** What a "generate" action sends: the record, and which channel the package is for. */
+export interface GeneratePackageVariables {
+  id: number;
+  /** "" for the connected channel, else the other channel's name. */
+  target_channel: string;
+}
+
 /**
  * Writes a package from the idea with the Creator engine (Gemini), researching
  * first when the idea has no current research. Never retried, like `/analyze`.
@@ -93,11 +100,12 @@ export function useResearchIdea(ideaId: number) {
 export function useGenerateIdeaPackage(ideaId: number) {
   const store = useIdeaUpdater();
   const queryClient = useQueryClient();
-  return useMutation<IdeaGenerateResponse, unknown, number>({
+  return useMutation<IdeaGenerateResponse, unknown, GeneratePackageVariables>({
     mutationKey: mutationKeys.recordAction("idea", ideaId, "generate"),
     retry: false,
-    mutationFn: (id) =>
-      apiRequest<IdeaGenerateResponse>(`/api/ideas/${id}/generate`, { method: "POST", body: {} }),
+    // `target_channel`: "" for the connected channel, else the other channel's name.
+    mutationFn: ({ id, target_channel }) =>
+      apiRequest<IdeaGenerateResponse>(`/api/ideas/${id}/generate`, { method: "POST", body: { target_channel } }),
     onSuccess: (data) => {
       store(data.idea);
       void queryClient.invalidateQueries({ queryKey: historyKeys.all });

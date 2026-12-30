@@ -7,11 +7,13 @@ import {
   GraduationCap,
   History,
   ListVideo,
+  TriangleAlert,
   Trophy,
   Users,
   Youtube,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { channelConnectUrl } from "@/hooks/useSystem";
 import { EvidenceChip } from "@/components/common/EvidenceChip";
 import { Meter } from "@/components/common/Meter";
 import { Inset, Panel } from "@/components/common/Panel";
@@ -25,8 +27,10 @@ import {
   patternStatusLabel,
   riskTone,
   roundOpportunity,
+  SCORES_UNRELATED_TO_VIEWS,
   roundTitleScore,
   titleScoreText,
+  wordingScore,
 } from "@/lib/dashboardFormat";
 import type {
   CohortLearning,
@@ -40,6 +44,7 @@ export function ChannelSnapshot({
   owned,
   channelTitle,
   isConnected,
+  reconnectRequired = false,
   syncedAt,
   isPending,
   isError = false,
@@ -48,21 +53,26 @@ export function ChannelSnapshot({
   owned: OwnedPerformance;
   channelTitle: string;
   isConnected: boolean;
+  /** A channel is saved but Google refused its sign-in, so nothing is syncing. */
+  reconnectRequired?: boolean;
   syncedAt: string | null;
   isPending: boolean;
   /** The summary failed: whether a channel is connected is then unknown. */
   isError?: boolean;
   className?: string;
 }) {
+  const reconnect = isConnected && reconnectRequired;
   return (
     <Panel
       className={className}
       icon={Youtube}
-      iconTone={isConnected ? "brand" : "neutral"}
+      iconTone={reconnect ? "warn" : isConnected ? "brand" : "neutral"}
       title="Connected channel"
       aside={
         isError ? (
           <EvidenceChip tone="neutral">Unavailable</EvidenceChip>
+        ) : reconnect ? (
+          <EvidenceChip tone="warn">Reconnect needed</EvidenceChip>
         ) : (
           <EvidenceChip tone={isConnected ? "ok" : "neutral"}>
             {isConnected ? "Connected" : "Not connected"}
@@ -94,6 +104,13 @@ export function ChannelSnapshot({
               </p>
             </div>
           </div>
+          {reconnect ? (
+            <p className="flex items-start gap-2 rounded-xl border border-tone-warn-border bg-tone-warn-bg px-3 py-2.5 text-xs leading-relaxed text-foreground">
+              <TriangleAlert className="mt-0.5 size-3.5 shrink-0 text-tone-warn" aria-hidden="true" />
+              Google refused the saved sign-in, so nothing is syncing. The numbers below are from the
+              last sync and are not current.
+            </p>
+          ) : null}
           <dl className="grid grid-cols-2 gap-2.5">
             {[
               ["Subscribers", formatNumber(owned.subscribers)],
@@ -114,12 +131,29 @@ export function ChannelSnapshot({
               </Inset>
             ))}
           </dl>
-          <Button variant="soft" size="sm" asChild>
-            <Link to="/channel">
-              Open channel stats
-              <ArrowRight aria-hidden="true" />
-            </Link>
-          </Button>
+          {reconnect ? (
+            <div className="flex flex-wrap gap-2">
+              <Button variant="gradient" size="sm" asChild>
+                <a href={channelConnectUrl("/channel")}>
+                  <Youtube aria-hidden="true" />
+                  Reconnect channel
+                </a>
+              </Button>
+              <Button variant="ghost" size="sm" asChild>
+                <Link to="/channel">
+                  Open channel stats
+                  <ArrowRight aria-hidden="true" />
+                </Link>
+              </Button>
+            </div>
+          ) : (
+            <Button variant="soft" size="sm" asChild>
+              <Link to="/channel">
+                Open channel stats
+                <ArrowRight aria-hidden="true" />
+              </Link>
+            </Button>
+          )}
         </div>
       ) : (
         <div className="space-y-4">
@@ -199,6 +233,8 @@ export function LearningPanel({
   const threshold = typeof lead?.next_threshold === "number" ? lead.next_threshold : null;
   const label = lead?.confidence_label;
   const pattern = patternSignalText(lead?.pattern_signal);
+  // What the cohort's videos are compared on, in the backend's words (a Short's window total, or views per covered day).
+  const measureLabel = String(lead?.comparison_measure_label ?? "").trim();
 
   return (
     <Panel
@@ -210,7 +246,8 @@ export function LearningPanel({
         mixed ? (
           <EvidenceChip tone="warn">Mixed formats or languages</EvidenceChip>
         ) : (
-          <EvidenceChip tone={!label ? "neutral" : data?.learning_allowed ? "ok" : "warn"}>
+          // The label is about sample size only: enough videos is information, not a found pattern.
+          <EvidenceChip tone={!label ? "neutral" : data?.learning_allowed ? "info" : "warn"}>
             {label ?? "Unavailable"}
           </EvidenceChip>
         )
@@ -261,6 +298,15 @@ export function LearningPanel({
           {pattern ? (
             <p className="text-[0.8125rem] leading-relaxed text-muted-foreground" data-testid="learning-pattern">
               {pattern}
+            </p>
+          ) : null}
+          {measureLabel ? (
+            <p
+              className="text-xs leading-relaxed text-muted-foreground"
+              data-testid="learning-measure"
+              title={lead?.comparison_measure_reason || undefined}
+            >
+              Compared on: {measureLabel}.
             </p>
           ) : null}
           {mixed ? (
@@ -366,7 +412,7 @@ export function RecentPackages({
                   </span>
                   <span>
                     <span className="numeric block text-sm font-semibold text-foreground">
-                      {formatNumber(roundTitleScore(run.title_score))}
+                      {formatNumber(roundTitleScore(wordingScore(run)))}
                     </span>
                     <span className="block text-[0.6875rem] text-muted-foreground">Title</span>
                   </span>
@@ -465,12 +511,15 @@ export function RetentionSpread({
 
 export function TopTitles({
   titles,
+  rankingNote,
   scoreTrend,
   isPending,
   isError = false,
   className,
 }: {
   titles: WinningTitle[];
+  /** What the ranking is, in the backend's own words; a built-in sentence stands in when it sends none. */
+  rankingNote?: string;
   scoreTrend?: string;
   isPending: boolean;
   isError?: boolean;
@@ -480,7 +529,8 @@ export function TopTitles({
     <Panel
       className={className}
       icon={Trophy}
-      title="Highest-scoring titles"
+      iconTone="neutral"
+      title="Titles by wording score"
       aside={<EvidenceChip tone="warn">Local heuristic</EvidenceChip>}
     >
       {isPending ? (
@@ -498,7 +548,8 @@ export function TopTitles({
                 <span
                   className={cn(
                     "grid size-7 shrink-0 place-items-center rounded-full font-display text-xs font-semibold",
-                    index === 0 ? "bg-brand-gradient text-white" : "bg-muted text-muted-foreground",
+                    // No winner's badge: first here only means the heuristic scored the wording highest.
+                    "bg-muted text-muted-foreground",
                   )}
                   aria-hidden="true"
                 >
@@ -507,7 +558,7 @@ export function TopTitles({
                 <p className="min-w-0 max-w-none flex-1 text-sm text-foreground">{item.title}</p>
                 <div className="flex shrink-0 items-center gap-2">
                   <span className="numeric text-xs font-semibold text-foreground">
-                    {titleScoreText(item.title_score)}
+                    {titleScoreText(wordingScore(item))}
                   </span>
                   {item.opportunity_label ? (
                     <EvidenceChip tone="neutral" className="hidden sm:inline-flex">
@@ -518,9 +569,10 @@ export function TopTitles({
               </li>
             ))}
           </ol>
-          <p className="text-xs leading-relaxed text-muted-foreground">
-            Ranked by the local title-quality heuristic at generation time — not by views, CTR, or
-            any published result.
+          <p className="text-xs leading-relaxed text-muted-foreground" data-testid="title-ranking-note">
+            {rankingNote ||
+              "Ordered by the title wording heuristic at generation time, not by views or any published result."}{" "}
+            {SCORES_UNRELATED_TO_VIEWS}
           </p>
           {scoreTrend ? (
             <p className="rounded-xl border border-dashed border-border px-3.5 py-2.5 text-xs leading-relaxed text-muted-foreground">

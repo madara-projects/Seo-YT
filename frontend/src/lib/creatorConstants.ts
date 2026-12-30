@@ -43,12 +43,12 @@ export const PROVENANCE_FIELDS: [string, string][] = [
 export const CHECKLIST_ITEMS = [
   { key: "title", source: "Generated suggestion", label: "The selected title accurately matches the finished video." },
   { key: "description", source: "Generated suggestion", label: "The description is factual, readable, and contains no unsupported promise." },
-  { key: "tags", source: "Generated suggestion", label: "Every tag is relevant; required Shorts tags are included only for Shorts." },
-  { key: "hashtags", source: "Generated suggestion", label: "The hashtags describe this exact video and are not presented as a growth guarantee." },
+  { key: "tags", source: "Generated suggestion", label: "Every tag is relevant; the fixed tags yt and shorts are on a Short only." },
+  { key: "hashtags", source: "Generated suggestion", label: "The hashtags describe this exact video." },
   { key: "thumbnail", source: "Manual check", label: "The final thumbnail or Short cover matches the selected direction and remains readable." },
   { key: "promise", source: "Creator-confirmed", label: "The opening seconds deliver the viewer promise shown in this package." },
   { key: "claims", source: "Manual check", label: "I reviewed names, facts, rights, spelling, and misleading or guaranteed-performance claims." },
-  { key: "manualPublish", source: "Creator-confirmed", label: "I understand this tool does not upload, publish, or guarantee views, CTR, reach, or growth." },
+  { key: "manualPublish", source: "Creator-confirmed", label: "I understand this tool does not upload, publish, or guarantee views, clicks, reach, or growth." },
 ] as const;
 
 export type ChecklistKey = (typeof CHECKLIST_ITEMS)[number]["key"];
@@ -119,7 +119,7 @@ export const FORMAT_CHOICES: { value: FormatChoice; label: string; detail: strin
     value: "short",
     label: "Short",
     detail: "Vertical, up to 3 minutes. Quotes, quick tips, one idea.",
-    consequence: "#shorts leads the hashtags, a focused tag set, no chapters.",
+    consequence: "Written as a Short: a focused tag set that always keeps your fixed tags yt and shorts, and no chapters.",
   },
   {
     value: "long",

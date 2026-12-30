@@ -8,11 +8,14 @@
  * rather than as a zero.
  */
 import type { AiShortsRunMarker } from "./types";
+import type { UploadDescriptionFields } from "./descriptionFooterTypes";
 
 export interface RecentRun {
   id: number;
   title?: string;
   title_score?: number | null;
+  /** The same score under the name that says what it is. */
+  title_wording_score?: number | null;
   opportunity_score?: number | null;
   created_at?: string;
 }
@@ -21,11 +24,15 @@ export interface AngleEffectiveness {
   content_angle?: string;
   run_count?: number;
   avg_title_score?: number | null;
+  /** The same average under the name that says what it is. */
+  avg_title_wording_score?: number | null;
 }
 
+/** Historical name: a title ranked by the wording heuristic, not by any result. */
 export interface WinningTitle {
   title?: string;
   title_score?: number | null;
+  title_wording_score?: number | null;
   opportunity_label?: string;
 }
 
@@ -35,6 +42,15 @@ export interface RetentionPattern {
 }
 
 export interface LearningSummary {
+  /** "wording_heuristic_ranking": what the angle and title lists are ranked by. */
+  basis?: string;
+  /** False: nothing here reads a published video's results. */
+  performance_evidence?: boolean;
+  /** What the ranking is and is not, in the backend's words. */
+  ranking_note?: string;
+  /** "all_saved_packages", with a sentence saying the averages are not one channel's results. */
+  runs_scope?: string;
+  runs_scope_note?: string;
   angle_effectiveness?: AngleEffectiveness[];
   winning_titles?: WinningTitle[];
   retention_pattern?: RetentionPattern[];
@@ -44,6 +60,8 @@ export interface LearningSummary {
 export interface Scorecard {
   total_runs?: number;
   avg_title_score?: number | null;
+  /** The same average under its newer name, when the backend sends it. */
+  avg_title_wording_score?: number | null;
   avg_opportunity_score?: number | null;
   recent_title_score_avg?: number | null;
   recent_opportunity_score_avg?: number | null;
@@ -52,6 +70,9 @@ export interface Scorecard {
   dominant_opportunity_label?: string | null;
   dominant_retention_risk?: string | null;
   score_trend?: string;
+  /** "all_saved_packages", with a sentence saying the averages are not one channel's results. */
+  runs_scope?: string;
+  runs_scope_note?: string;
 }
 
 export interface OwnedChannel {
@@ -116,12 +137,22 @@ export interface HistoryRun {
   title?: string;
   opportunity_score?: number | null;
   title_score?: number | null;
+  /** The wording heuristic under its newer name, when the backend sends it. */
+  title_wording_score?: number | null;
   query?: string;
   has_full_package?: boolean;
   linked_video_link_id?: number | null;
   linked_youtube_video_id?: string | null;
   selected_package_id?: string | null;
   package_selected_at?: string | null;
+  /**
+   * Which channel the package was written for, when the list returns it
+   * (`creator_brief.target_channel` / `channel_scope` / `channel_title`).
+   * Absent on servers that do not send it: the row then shows no channel.
+   */
+  target_channel?: string | null;
+  channel_scope?: "connected" | "other" | "none_connected" | string | null;
+  channel_title?: string | null;
 
   /**
    * Shown on each row and matched by search. Older records may have neither,
@@ -150,13 +181,14 @@ export interface HistoryRunsResponse {
 /** The creator's recorded choice (`analysis_package_selections`). */
 export interface PackageSelection {
   generated_package_id?: string | null;
-  package?: {
+  /** With the footer keys beside `description`, added by the server when it is read. */
+  package?: ({
     package_id?: string;
     title?: string;
     description?: string;
     tags?: string[];
     hashtags?: string[];
-  } | null;
+  } & UploadDescriptionFields) | null;
   selected_at?: string | null;
 }
 
@@ -295,6 +327,8 @@ export interface HistoryRunDetail {
   content_angle?: string;
   title?: string;
   title_score?: number | null;
+  /** The wording heuristic under its newer name, when the backend sends it. */
+  title_wording_score?: number | null;
   retention_risk?: string | null;
   opportunity_label?: string | null;
   /** Null when unmeasured ("UNMEASURED"), never 0. */
@@ -380,6 +414,12 @@ export interface CohortLearning {
   cohorts?: CohortLearning[] | null;
   /** Whether a pattern exists; the confidence label describes sample size only. */
   pattern_signal?: PatternSignal | null;
+  /** The measure the cohort's videos are compared on, in words, and why. */
+  comparison_measure?: string;
+  comparison_measure_label?: string;
+  comparison_measure_reason?: string;
+  comparison_sample_size?: number;
+  comparison_median?: number | null;
 }
 
 /** `evidence_policy.pattern_signal`: whether a cohort's leading videos stand apart from the rest. */

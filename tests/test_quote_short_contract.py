@@ -123,9 +123,10 @@ class QuoteTitleChoiceTests(unittest.TestCase):
         # A relative clause keeps the noun it describes.
         "the older I get, the more i realise how rare it is to have someone who has seen every version of you and still stayed":
             "Someone who has seen every version of you and still stayed",
-        # The main clause after a scene-setting opening.
+        # 99 characters: the whole quote fits YouTube's 100, so it is the title
+        # (gate v3; its main clause alone used to be chosen above 85 characters).
         "in a world where people always want something from you, pay attention to the ones who just want you":
-            "Pay attention to the ones who just want you",
+            "In a world where people always want something from you, pay attention to the ones who just want you",
         # What a comparison names stands alone; "than ..." never does.
         "There is nothing more painful in this world than to be in love with something that never can be yours":
             "To be in love with something that never can be yours",
@@ -173,7 +174,8 @@ class QuoteFallbackTests(unittest.TestCase):
         self.assertEqual(package["title"], f"{quote} 🥀")
         # Only the quote: the brief's prose is not a line about this quote.
         self.assertEqual(package["description"], f"“{quote}”")
-        self.assertEqual(package["hashtags"], ["#shorts", "#quotes", "#missingyou"])
+        # Gate v3: the hashtags that name the video lead; #shorts is last.
+        self.assertEqual(package["hashtags"], ["#quotes", "#missingyou", "#shorts"])
         self.assertTrue(all(len(tag) <= 30 and natural_tag_phrase(tag) for tag in package["tags"]))
         self.assertFalse(any("resonance" in tag for tag in package["tags"]))
 
@@ -195,7 +197,8 @@ class HonestVerdictTests(unittest.TestCase):
             "variants": [self.QUOTE, "Remembered, never kept: some people stay that way",
                          "The people we remember are not always the ones we keep"],
             "description": f"“{self.QUOTE}”\n\nSome goodbyes are a kind of keeping.",
-            "tags": ["being remembered", "shorts"], "hashtags": ["#shorts", "#quotes"],
+            # Every Short carries both fixed tags (gate v3: missing_fixed_shorts_tags).
+            "tags": ["being remembered", "yt", "shorts"], "hashtags": ["#shorts", "#quotes"],
         }
         base.update(package)
         return evaluate_package_quality(base, script=quote, creator_brief={"exact_quote": quote, "video_format": "youtube_shorts"})
@@ -203,19 +206,30 @@ class HonestVerdictTests(unittest.TestCase):
     def test_a_clean_complete_package_is_green(self):
         self.assertEqual(self.gate()["verdict"], "GREEN")
 
-    def test_a_quote_only_fallback_is_yellow_not_red(self):
+    def test_a_quote_only_fallback_passes_and_notes_that_every_title_is_the_quote(self):
+        # The whole quote is the owner's standard title and leads by design (gate v3), so a package
+        # whose only title is the quote is noted, not limited. This is the gate without a model review.
         gate = self.gate(variants=[self.QUOTE], description=f"“{self.QUOTE}”")
         self.assertTrue(gate["passed"])
-        self.assertEqual(gate["verdict"], "YELLOW")
-        self.assertIn("title_duplicates_on_screen_quote", {item["code"] for item in gate["final_seo_quality"]["warnings"]})
+        # Exactly GREEN (it was YELLOW before gate v3, and for a while only "not RED" was asserted here).
+        # Nothing limits this package any more: the quote as the only title is the owner's standard and
+        # its note is "info" (plan section 6); "fewer_legitimate_alternatives" is a warning that is not in
+        # LIMITING_WARNING_CODES; and a missing model review limits only the final gate of a request
+        # (plan 3.2), which this call is not. Even there this copy stays GREEN, because a title and a
+        # description that are the creator's exact quote need no review (REVIEW3 C1 narrowed plan 8.2 to
+        # the exact quote; pinned in test_v3r2_gate_approved_packages.py and test_v3r3_gate_review3.py).
+        self.assertEqual(gate["verdict"], "GREEN")
+        self.assertEqual(gate["stage"], "intermediate")
+        notes = {item["code"]: item["severity"] for item in gate["final_seo_quality"]["warnings"]}
+        self.assertEqual(notes["title_duplicates_on_screen_quote"], "info")
 
     def test_a_one_word_quote_is_yellow_not_red(self):
-        gate = self.gate(script="Breathe.", title="Breathe", variants=["Breathe"], description="“Breathe.”", tags=["shorts"])
+        gate = self.gate(script="Breathe.", title="Breathe", variants=["Breathe"], description="“Breathe.”", tags=["yt", "shorts"])
         self.assertTrue(gate["passed"], gate["issues"])
         self.assertEqual(gate["verdict"], "YELLOW")
 
     def test_a_package_left_without_a_subject_tag_is_yellow_not_red(self):
-        gate = self.gate(tags=["yt", "viral shorts", "crypto trading"])
+        gate = self.gate(tags=["yt", "shorts", "viral shorts", "crypto trading"])
         self.assertTrue(gate["passed"])
         self.assertEqual(gate["verdict"], "YELLOW")
         self.assertIn("non_contextual_tags", {item["code"] for item in gate["warnings"]})
@@ -361,7 +375,8 @@ class FinalHashtagTests(unittest.TestCase):
             with self.subTest(source="gemini" if output else "fallback"):
                 response = self.generate(output)
                 hashtags = response["hashtags"]
-                self.assertEqual(hashtags[:2], ["#shorts", "#quotes"])
+                # Gate v3: #quotes and the feeling lead, #shorts is last.
+                self.assertEqual((hashtags[0], hashtags[-1]), ("#quotes", "#shorts"))
                 self.assertEqual(len(hashtags), 3)
                 self.assertTrue(response["description"].rstrip().endswith(" ".join(hashtags)))
                 for lang_package in response["multilang"].values():
@@ -416,7 +431,10 @@ class RealSearchTagTests(unittest.TestCase):
             "a window, a typewriter reveal with a text overlay, no voiceover",
             ["text overlay", "typewriter reveal", "quote on the screen", "no voiceover"], video_format="youtube_shorts",
         )
-        self.assertEqual(tags, ["yt", "shorts"])
+        # The quote's own theme may be a tag ("missing someone quotes"); the notes never are.
+        self.assertEqual(tags[-2:], ["yt", "shorts"])
+        self.assertFalse({"text overlay", "typewriter reveal", "quote on the screen", "no voiceover"} & set(tags))
+        self.assertLessEqual(set(tags), {"missing someone quotes", "yt", "shorts"})
         reasons = {row["keyword"]: row["reason"] for row in evidence["rejected_candidates"]}
         self.assertEqual(reasons.get("text overlay"), "production_note")
         self.assertEqual(reasons.get("typewriter reveal"), "production_note")
@@ -455,8 +473,9 @@ class QuoteTitleReviewTests(unittest.TestCase):
         self.assertIn("missing_quote_payoff", _codes("You don’t lose people because you stopped caring", self.SPLICE))
         reversed_title = "Because you stopped caring, you lose them because they stopped trying"
         self.assertIn("reversed_quote_meaning", _codes(reversed_title, self.SPLICE))
+        # At 91 characters the whole quote fits a title, so it is kept whole (gate v3).
         title = safe_quote_title(self.SPLICE)
-        self.assertEqual(title, "You lose them because they stopped trying")
+        self.assertEqual(title, self.SPLICE.rstrip("."))
         self.assertEqual(_codes(title, self.SPLICE), set())
 
     def test_hope_as_a_noun_and_a_question_mark_do_not_excuse_a_reversal(self):
@@ -479,7 +498,10 @@ class QuoteTitleReviewTests(unittest.TestCase):
         self.assertEqual(_codes(quote, quote), set())
 
     def test_a_relative_clause_keeps_its_determiner_and_a_fragment_never_beats_a_complete_span(self):
-        title = safe_quote_title("One day you will realise you were the only thing that could have saved you from yourself all along")
+        # 98 characters fit a title whole (gate v3); one word more and the relative clause is the title.
+        whole = "One day you will realise you were the only thing that could have saved you from yourself all along"
+        self.assertEqual(safe_quote_title(whole), whole)
+        title = safe_quote_title(whole.replace("One day", "One quiet day"))
         self.assertEqual(title, "The only thing that could have saved you from yourself all along")
         title = safe_quote_title("Never be ashamed of your big dreams when the people around you have small ones and cannot understand it")
         self.assertEqual(title, "Never be ashamed of your big dreams")
@@ -517,9 +539,9 @@ class FeelingAndHashtagReviewTests(unittest.TestCase):
             with self.subTest(hashtag=hashtag):
                 self.assertEqual(_hashtag_length(hashtag), 1)
         # A long established label is one compound, not a phrase.
-        self.assertEqual(focused_short_hashtags([], proposed=["#relationshipquotes"]), ["#shorts", "#relationshipquotes"])
+        self.assertEqual(focused_short_hashtags([], proposed=["#relationshipquotes"]), ["#relationshipquotes", "#shorts"])
         self.assertEqual(focused_short_hashtags([], proposed=["#inspirationalquotes", "#unconditionallove"]),
-                         ["#shorts", "#inspirationalquotes"])
+                         ["#inspirationalquotes", "#shorts"])
         quote = "Some people are meant to be remembered, not kept"
         gate = evaluate_package_quality(
             {"title": quote, "variants": [quote], "description": f"“{quote}”", "tags": ["shorts"],
@@ -577,7 +599,7 @@ class GateReviewRegressionTests(unittest.TestCase):
 
     def gate(self, quote: str, titles: list[str], description: str, script: str | None = None, **brief):
         package = {"title": titles[0], "variants": titles, "description": description,
-                   "tags": ["missing someone"], "hashtags": ["#shorts", "#quotes"]}
+                   "tags": ["missing someone", "yt", "shorts"], "hashtags": ["#shorts", "#quotes"]}
         return evaluate_package_quality(package, script=script or quote, creator_brief={
             "exact_quote": quote, "video_format": "youtube_shorts", **brief,
         })
@@ -692,7 +714,7 @@ class GateReviewRegressionTests(unittest.TestCase):
         self.assertEqual(cleaned["hashtags"], ["#quotes", "#missingyou"])
         self.assertIsInstance(cleaned["tags"], list)
         hashtags = focused_short_hashtags("cold brew coffee")
-        self.assertEqual([item.casefold() for item in hashtags], ["#shorts", "#coldbrewcoffee"])
+        self.assertEqual([item.casefold() for item in hashtags], ["#coldbrewcoffee", "#shorts"])
 
     def test_a_leading_emoji_does_not_hide_a_generic_template(self):
         quote = "I miss you more than words can say"
@@ -747,7 +769,7 @@ class YouTubeSafeQuoteTests(unittest.TestCase):
                 self.assertFalse({"<", ">"} & set(description))
                 gate = evaluate_package_quality(
                     {"title": title, "variants": [title], "description": description,
-                     "tags": ["self respect"], "hashtags": ["#shorts", "#quotes"]},
+                     "tags": ["self respect", "yt", "shorts"], "hashtags": ["#shorts", "#quotes"]},
                     script=quote, creator_brief={"exact_quote": quote, "video_format": "youtube_shorts"},
                 )
                 self.assertNotIn("quote_fidelity", {item["code"] for item in gate["issues"]})

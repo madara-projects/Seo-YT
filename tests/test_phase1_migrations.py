@@ -10,6 +10,7 @@ from win_engine.feedback import migrations
 from win_engine.feedback.history_store import HistoryStore
 from win_engine.feedback.migrations import (
     CURRENT_SCHEMA_VERSION,
+    ClosingConnection,
     MigrationError,
     configure_connection,
     connect_managed,
@@ -61,7 +62,7 @@ class Phase1MigrationTests(unittest.TestCase):
 
         self.assertTrue(Path(backup_path).exists())
         # The source uses WAL; its backup is one self-contained file with no -wal or -shm beside it.
-        with sqlite3.connect(path) as source:
+        with sqlite3.connect(path, factory=ClosingConnection) as source:
             self.assertEqual(source.execute("PRAGMA journal_mode").fetchone()[0], "wal")
         self.assertFalse(Path(backup_path + "-wal").exists())
         self.assertFalse(Path(backup_path + "-shm").exists())

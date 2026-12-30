@@ -1,6 +1,5 @@
 import { useState } from "react";
 import {
-  CalendarClock,
   Check,
   Clapperboard,
   FileText,
@@ -16,83 +15,34 @@ import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/common/Badge";
 import { CopyButton } from "@/components/common/CopyButton";
 import { EvidenceChip, type EvidenceTone } from "@/components/common/EvidenceChip";
-import { Inset, Panel } from "@/components/common/Panel";
+import { Panel } from "@/components/common/Panel";
+import { AccuracyCheck } from "@/components/common/AccuracyCheck";
+import { DescriptionFallbackNote } from "@/components/common/DescriptionFallbackNote";
+import { TagChips, TagLengthBadge } from "@/components/common/TagChips";
 import { EmptyState } from "@/components/common/States";
 import { StatCard } from "@/components/common/StatCard";
 import { OpportunityBreakdownDisclosure } from "@/components/common/OpportunityBreakdown";
 import { parseOpportunityBreakdown } from "@/lib/opportunityFormat";
 import { asObject, cn, displayValue } from "@/lib/utils";
 import { formatSeconds } from "@/lib/format";
-import { opportunityText, titleScoreText } from "@/lib/dashboardFormat";
-import { qualityNotes, verdictChip } from "@/lib/aiShortsFormat";
-import { copyValue } from "@/lib/packages";
+import {
+  SCORES_UNRELATED_TO_VIEWS,
+  TITLE_WORDING_CAPTION,
+  opportunityText,
+  titleScoreText,
+} from "@/lib/dashboardFormat";
+import { gateVerdict } from "@/lib/gate";
+import { FailedGateChip } from "@/components/common/FailedGateChip";
+import { copyValue, optionUploadDescription, thumbnailLineView, wordingScoreMeaning } from "@/lib/packages";
+import { ThumbnailNotes } from "./ThumbnailNotes";
+import { descriptionCount } from "@/lib/descriptionFooter";
+import { ChannelFooter } from "./ChannelFooter";
 import { ThumbnailMock } from "./ThumbnailMock";
-import type { AnalyzeResponse, GenerationQuality, PackageOption, SelectionStatus } from "@/api/types";
+import { UploadTimingPanel } from "./UploadTimingPanel";
+import type { AnalyzeResponse, PackageOption, SelectionStatus } from "@/api/types";
 
 /** A common guideline, not a YouTube rule: long titles are cut off on phones. */
 const TITLE_TRUNCATION_GUIDE = 70;
-
-/** The whole package's verdict, read from the quality gate; an older payload with no verdict but a failed status is RED. */
-function packageVerdict(quality: GenerationQuality | undefined): string {
-  const verdict = String(quality?.verdict ?? "").toUpperCase();
-  if (verdict) return verdict;
-  return quality?.status === "fail" || quality?.passed === false ? "RED" : "";
-}
-
-const VERDICT_BOX: Partial<Record<string, string>> = {
-  RED: "border-tone-bad-border bg-tone-bad-bg",
-  YELLOW: "border-tone-warn-border bg-tone-warn-bg",
-};
-
-const VERDICT_TEXT: Partial<Record<string, string>> = {
-  GREEN: "Passed source and formatting checks. This does not establish search demand or reach. The separate title-writing score evaluates wording, not these pass/fail checks.",
-  YELLOW: "Usable, with notes to read before you upload.",
-  RED: "This package is not ready to upload: fix the notes below before copying anything into YouTube Studio.",
-};
-
-/**
- * The quality gate's verdict on the whole package: the one place that says
- * whether what follows is safe to upload. The per-title status on Compare is
- * not this verdict. No verdict never reads as a pass.
- */
-function PackageVerdict({ quality }: { quality: GenerationQuality | undefined }) {
-  const verdict = packageVerdict(quality);
-  const chip = verdictChip(verdict);
-  const issues = qualityNotes(quality?.issues);
-  const warnings = qualityNotes(quality?.warnings);
-  const failed = verdict === "RED";
-
-  return (
-    <section
-      role={failed ? "alert" : "status"}
-      aria-label="Package quality verdict"
-      data-testid="package-verdict"
-      data-verdict={verdict || "none"}
-      className={cn("rounded-2xl border p-3.5 shadow-card sm:p-4", VERDICT_BOX[verdict] ?? "border-border bg-card")}
-    >
-      <div className="flex flex-wrap items-center gap-2">
-        <EvidenceChip tone={chip.tone}>{chip.label}</EvidenceChip>
-        <p className="text-[0.8125rem] font-medium text-foreground">
-          {VERDICT_TEXT[verdict] ?? "No quality check ran on this package, so nothing below is confirmed."}
-        </p>
-      </div>
-      {issues.length || warnings.length ? (
-        <ul className="mt-2.5 space-y-1 text-[0.8125rem] leading-relaxed text-muted-foreground">
-          {issues.map((text) => (
-            <li key={`issue-${text}`}>
-              <strong className="font-semibold text-tone-bad">Issue:</strong> {text}
-            </li>
-          ))}
-          {warnings.map((text) => (
-            <li key={`warning-${text}`}>
-              <strong className="font-semibold text-foreground">Warning:</strong> {text}
-            </li>
-          ))}
-        </ul>
-      ) : null}
-    </section>
-  );
-}
 
 function TagList({ items, emptyLabel }: { items: string[]; emptyLabel: string }) {
   if (!items.length) return <p className="text-[0.8125rem] text-muted-foreground">{emptyLabel}</p>;
@@ -114,31 +64,35 @@ function FieldHeader({
   icon: Icon,
   label,
   count,
+  extra,
   action,
 }: {
   icon: React.ElementType;
   label: string;
   count?: string;
+  /** A second figure beside the count, such as the tags' YouTube length. */
+  extra?: React.ReactNode;
   action?: React.ReactNode;
 }) {
   return (
     <div className="flex flex-wrap items-center justify-between gap-2">
-      <div className="flex items-center gap-2">
+      <div className="flex flex-wrap items-center gap-2">
         <Icon className="size-3.5 text-muted-foreground" aria-hidden="true" />
         <span className="text-[0.8125rem] font-medium text-foreground">{label}</span>
         {count ? <Badge variant="neutral" className="numeric">{count}</Badge> : null}
+        {extra}
       </div>
       {action}
     </div>
   );
 }
 
-/** How the package might look in a search list. A mock, labelled as one. */
+/** How the package might look in a search list or on the channel page. A mock, labelled as one. */
 function SearchPreview({ option, duration }: { option: PackageOption; duration?: string }) {
   const long = option.title.length > TITLE_TRUNCATION_GUIDE;
   return (
     <div className="space-y-3.5">
-      <ThumbnailMock text={option.thumbnailText} duration={duration} />
+      <ThumbnailMock text={thumbnailLineView(option).text} duration={duration} />
       <div className="flex gap-3">
         <span className="mt-0.5 size-9 shrink-0 rounded-full bg-brand-gradient opacity-80" aria-hidden="true" />
         <div className="min-w-0">
@@ -295,25 +249,26 @@ export function PackagingStage({
 
   const opportunity = asObject(asObject(data.opportunity_gap_analysis).opportunity_score);
   const opportunityMeasured = typeof opportunity.score === "number";
-  const timing = asObject(data.upload_timing);
-  const timingZone = String(timing.timezone ?? timing.today_timezone ?? "").trim();
-  const timingConfidence = String(timing.confidence ?? "").trim().toLowerCase();
   const duration = durationSeconds ? formatSeconds(durationSeconds, "") : "";
+  const thumbnailLine = thumbnailLineView(preview);
 
-  const recurringWindow =
-    timing.recommended_time && timingZone
-      ? `${timing.recommended_time} ${timingZone}`
-      : "Unavailable until a timezone-explicit recommendation is calculated";
-  const todayWindow =
-    timing.today_time && (timing.today_timezone || timingZone)
-      ? `${timing.today_time} ${timing.today_timezone || timingZone}`
-      : "Unavailable";
+  // The package's promise is the brief's own field when the two are the same text.
+  const promiseFromBrief =
+    Boolean(preview.viewerPromise) && String(data.creator_brief?.viewer_promise ?? "").trim() === preview.viewerPromise;
 
-  const failedGate = packageVerdict(data.generation_quality) === "RED";
+  const failedGate = gateVerdict(data.generation_quality) === "RED";
+  // What "Copy description" and "Copy all" paste: the description, then the channel footer.
+  const upload = optionUploadDescription(preview);
 
   return (
     <div className="space-y-5">
-      <PackageVerdict quality={data.generation_quality} />
+      <AccuracyCheck
+        quality={data.generation_quality}
+        trace={data.generation_trace}
+        tags={preview.tags}
+        research={data.keyword_research}
+        className="shadow-card"
+      />
 
       <PackageSwitcher
         options={options}
@@ -326,7 +281,7 @@ export function PackagingStage({
 
       {/*
         Left: the package and, under it, its scores and generated notes (two up,
-        four up from 2xl). Right: the feed preview and upload timing. The two
+        four up from 2xl). Right: the search-result mock and upload timing. The two
         columns come out about the same height, so neither leaves a hole.
       */}
       <div className="grid items-start gap-5 xl:grid-cols-[minmax(0,1fr)_22.5rem] 2xl:grid-cols-[minmax(0,1fr)_26rem]">
@@ -336,16 +291,20 @@ export function PackagingStage({
             title={`${preview.label}${preview.id === chosen?.id ? " · in use" : ""}`}
             description={
               failedGate
-                ? "Failed the quality check: fix the notes above before copying any of this into YouTube Studio."
+                ? "Failed the accuracy and rules check: fix the notes above before copying any of this into YouTube Studio."
                 : "Copy each field into YouTube Studio, or copy the whole bundle at once."
             }
             aside={
               <>
                 {/* The copy controls stay, but a failed package is marked as such next to them. */}
-                {failedGate ? <EvidenceChip tone="bad">Not upload-ready</EvidenceChip> : null}
+                <FailedGateChip quality={data.generation_quality} />
                 {/* Written by Gemini or the local fallback: generated text either way. */}
                 <EvidenceChip tone="warn">{preview.source}</EvidenceChip>
-                <CopyButton value={copyValue(preview, "upload-package")} label="Copy all" variant="soft" />
+                <CopyButton
+                  value={copyValue(preview, "upload-package", data.upload_checklist)}
+                  label="Copy all"
+                  variant="soft"
+                />
               </>
             }
             data-testid="package-card"
@@ -367,12 +326,14 @@ export function PackagingStage({
                 <FieldHeader
                   icon={FileText}
                   label="Description"
-                  count={`${preview.description.length} chars`}
+                  count={descriptionCount(upload)}
                   action={<CopyButton value={copyValue(preview, "description")} label="Copy description" />}
                 />
                 <p className="max-h-72 max-w-none overflow-y-auto whitespace-pre-wrap rounded-xl border border-border bg-elevated p-4 text-[0.8125rem] leading-relaxed text-muted-foreground scrollbar-thin">
                   <span className="block max-w-[80ch]">{preview.description || "No description returned."}</span>
                 </p>
+                <DescriptionFallbackNote trace={data.generation_trace} />
+                <ChannelFooter upload={upload} />
               </div>
 
               <div className="grid gap-5 sm:grid-cols-2">
@@ -381,9 +342,10 @@ export function PackagingStage({
                     icon={Tag}
                     label="Video tags"
                     count={String(preview.tags.length)}
+                    extra={preview.tags.length ? <TagLengthBadge tags={preview.tags} /> : null}
                     action={<CopyButton value={copyValue(preview, "tags")} label="Copy tags" />}
                   />
-                  <TagList items={preview.tags} emptyLabel="No tags returned." />
+                  <TagChips tags={preview.tags} research={data.keyword_research} emptyLabel="No tags returned." />
                 </div>
                 <div className="space-y-2.5">
                   <FieldHeader
@@ -401,49 +363,87 @@ export function PackagingStage({
             </div>
           </Panel>
 
-          <details className="rounded-2xl border border-border bg-card p-4">
-          <summary className="cursor-pointer text-sm font-medium">Optional package scores and creative guidance</summary>
-          <div className="mt-4 grid gap-5 sm:grid-cols-2 2xl:grid-cols-4">
-            <StatCard
-              label="Opportunity score"
-              icon={Target}
-              value={opportunityText(opportunity.score)}
-              footer={
-                <OpportunityBreakdownDisclosure
-                  breakdown={parseOpportunityBreakdown(opportunity.breakdown)}
-                  missingText="This result did not include a score breakdown."
-                />
-              }
-              caption={
-                opportunityMeasured
-                  ? "Local heuristic for this run's research, the same for every option. Not a prediction of views."
-                  : "Not measured: no comparable results passed the relevance checks."
-              }
-              tone={opportunityMeasured ? "warn" : "neutral"}
-              toneLabel={opportunityMeasured ? "Heuristic" : "Unavailable"}
-            />
-            <StatCard
-              label={`${preview.label} title-writing score`}
-              icon={Type}
-              value={titleScoreText(preview.titleQualityScore)}
-              caption="Wording heuristic on a 0–10 scale, separate from source/format checks. Not measured CTR or search demand."
-              tone="warn"
-              toneLabel="Heuristic"
-            />
-            <Panel icon={ImageIcon} title="Thumbnail direction" aside={<EvidenceChip tone="warn">Generated</EvidenceChip>}>
-              <div className="space-y-2 text-[0.8125rem] leading-relaxed text-muted-foreground">
-                <p>{displayValue(preview.thumbnailVisual)}</p>
-                <p>
-                  Suggested text:{" "}
-                  <span className="font-semibold text-foreground">{displayValue(preview.thumbnailText)}</span>
-                </p>
-              </div>
-            </Panel>
-            <Panel icon={HeartHandshake} title="Viewer promise" aside={<EvidenceChip tone="warn">Generated</EvidenceChip>}>
-              <p className="text-[0.8125rem] leading-relaxed text-muted-foreground">{displayValue(preview.viewerPromise)}</p>
-            </Panel>
-
-          </div>
+          {/*
+            Scores sit below the package, folded away: they are local
+            heuristics, and none has related to views on real uploads.
+          */}
+          <details className="rounded-2xl border border-border bg-card p-4" data-testid="package-heuristics">
+            <summary className="cursor-pointer text-[0.8125rem] font-medium text-muted-foreground">
+              Heuristic scores and creative notes (optional)
+            </summary>
+            <p className="mt-3 max-w-prose text-xs leading-relaxed text-muted-foreground" data-testid="scores-note">
+              {SCORES_UNRELATED_TO_VIEWS} They are kept for reference and decide nothing about the package.
+            </p>
+            <div className="mt-4 grid gap-5 sm:grid-cols-2 2xl:grid-cols-4">
+              <StatCard
+                label="Opportunity score"
+                icon={Target}
+                iconTone="neutral"
+                value={opportunityText(opportunity.score)}
+                footer={
+                  <OpportunityBreakdownDisclosure
+                    breakdown={parseOpportunityBreakdown(opportunity.breakdown)}
+                    missingText="This result did not include a score breakdown."
+                  />
+                }
+                caption={
+                  opportunityMeasured
+                    ? "Local heuristic for this run's research, the same for every option. Not a prediction of views."
+                    : "Not measured: no comparable results passed the relevance checks."
+                }
+                tone={opportunityMeasured ? "warn" : "neutral"}
+                toneLabel={opportunityMeasured ? "Heuristic" : "Unavailable"}
+              />
+              <StatCard
+                label={`${preview.label} title wording score`}
+                icon={Type}
+                iconTone="neutral"
+                value={titleScoreText(preview.titleQualityScore)}
+                caption={preview.primary ? wordingScoreMeaning(data) || TITLE_WORDING_CAPTION : TITLE_WORDING_CAPTION}
+                tone="warn"
+                toneLabel="Heuristic"
+              />
+              <Panel icon={ImageIcon} title="Thumbnail direction" aside={<EvidenceChip tone="warn">Generated</EvidenceChip>}>
+                <div className="space-y-2 text-[0.8125rem] leading-relaxed text-muted-foreground">
+                  <p>{displayValue(preview.thumbnailVisual)}</p>
+                  {thumbnailLine.suggested ? (
+                    <p data-testid="thumbnail-line">
+                      Suggested text:{" "}
+                      <span className="font-semibold text-foreground">{thumbnailLine.text}</span>
+                      {thumbnailLine.sourceLabel ? (
+                        <span data-testid="thumbnail-source"> ({thumbnailLine.sourceLabel})</span>
+                      ) : null}
+                    </p>
+                  ) : (
+                    // No line, or only a placeholder: said in plain words, never drawn as a suggestion.
+                    <p data-testid="thumbnail-line" data-line="none">
+                      {thumbnailLine.emptyLabel}
+                    </p>
+                  )}
+                  <ThumbnailNotes option={preview} />
+                </div>
+              </Panel>
+              {/*
+                The promise is the creator's own, or nothing: an empty one is
+                not shown as "Unavailable", and their own words are not called generated.
+              */}
+              {preview.viewerPromise ? (
+                <Panel
+                  icon={HeartHandshake}
+                  title="Viewer promise"
+                  aside={
+                    promiseFromBrief ? (
+                      <EvidenceChip tone="ok">From your brief</EvidenceChip>
+                    ) : (
+                      <EvidenceChip tone="warn">Generated</EvidenceChip>
+                    )
+                  }
+                  data-testid="viewer-promise"
+                >
+                  <p className="text-[0.8125rem] leading-relaxed text-muted-foreground">{preview.viewerPromise}</p>
+                </Panel>
+              ) : null}
+            </div>
           </details>
         </div>
 
@@ -451,44 +451,13 @@ export function PackagingStage({
           <Panel
             icon={ImageIcon}
             title="Preview"
-            description="A mock of the title and thumbnail text at feed size."
+            description="A mock of the title and thumbnail text as a search or channel-page result. The Shorts feed shows no thumbnail."
             aside={<EvidenceChip tone="warn">Mock-up</EvidenceChip>}
           >
             <SearchPreview option={preview} duration={duration || undefined} />
           </Panel>
 
-          <Panel
-            icon={CalendarClock}
-            title="Upload timing guidance"
-            data-testid="upload-timing-guidance"
-            aside={
-              // A heuristic whatever its confidence; the ok tone is for what the creator supplied.
-              <EvidenceChip tone={timingConfidence ? "warn" : "neutral"}>
-                {timingConfidence ? `Heuristic · ${timingConfidence} confidence` : "Unavailable"}
-              </EvidenceChip>
-            }
-          >
-            <div className="space-y-2.5">
-              <Inset>
-                <p className="text-xs text-muted-foreground">Suggested starting window</p>
-                <p className="mt-1 text-[0.8125rem] font-medium text-foreground">
-                  {displayValue(timing.recommended_day)} · {recurringWindow}
-                </p>
-              </Inset>
-              <Inset>
-                <p className="text-xs text-muted-foreground">If uploading today</p>
-                <p className="mt-1 text-[0.8125rem] font-medium text-foreground">
-                  {displayValue(timing.today_recommendation)}
-                </p>
-                <p className="mt-0.5 text-xs text-muted-foreground">Window: {todayWindow}</p>
-              </Inset>
-              <p className="text-xs leading-relaxed text-muted-foreground">
-                <strong className="font-semibold text-foreground">Basis:</strong>{" "}
-                {String(timing.basis ?? "unavailable").replaceAll("_", " ")}.{" "}
-                {displayValue(timing.explanation, "Personalized upload timing is not yet established.")}
-              </p>
-            </div>
-          </Panel>
+          <UploadTimingPanel timing={data.upload_timing} />
         </div>
       </div>
 

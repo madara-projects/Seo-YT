@@ -69,6 +69,25 @@ observation, `warn` is a heuristic or inference, `neutral` is unavailable, `bad`
 is a failure. "Unavailable" is a real result and renders as one — never as a
 zero, a blank, or an em dash.
 
+**The verdict is an accuracy and rules check, never a quality score.** The
+gate's verdict means one thing: the copy is accurate to the script, breaks no
+YouTube rule and is formatted correctly. `lib/gate.ts` reads it for every page
+and `AccuracyCheck` shows it in three rows (accuracy to your script, YouTube
+rules and format, tags), with the titles the gate removed folded below. A run
+saved before the gate read meaning (no `sections`, a `rules_version` that does
+not start with `v3`) is labelled "Checked with the older format-only rules"
+rather than shown as an accuracy pass. A note the gate marks `info` is printed
+as a note, never as a warning. No sentence in the app may say or imply what a
+package will do for views, or what YouTube's feed "rewards": the tool's own
+records show none of its scores related to views, so the scores are called
+wording heuristics and sit folded below the package.
+
+**The fixed tags are the owner's.** `yt` and `shorts` are on every Short; the
+tag lists draw them as fixed and they are never scored. Tags also show the
+length YouTube counts against its 500-character limit (`lib/tags.ts`) and,
+where the run recorded it, whether YouTube's search suggestions show viewers
+typing each one.
+
 **Analysis is slow and expensive.** One `/analyze` run currently takes one to
 three minutes and spends real YouTube quota plus several Gemini calls, so the
 mutation never retries and has no client-side timeout. `AnalysisProgress` shows
@@ -135,6 +154,10 @@ checklist, every page, and an App mount smoke test that also exercises the
 command palette. The audit and experiment fixtures in `src/test/fixtures/` were
 produced by running the real `build_published_audit` and `compare_experiment`
 offline, so the pages are tested against the backend's actual output.
+`src/test/fixtures/live1/` holds six real `/analyze` responses (the live run of
+24 December 2026, with only their long lists cut); `CreatorLiveRuns.test.tsx`
+renders every Creator results tab against each and fails on a missing value
+shown as text, an empty label, a raw code or a stock sentence.
 
 `npm run e2e` runs Playwright against the Docker backend at `127.0.0.1:8000`, so
 start the stack first with `docker compose up -d`. It checks every migrated page
@@ -164,7 +187,8 @@ Migrated: the application shell and design system, the **Creator** (a setup
 screen that asks first whether it is a Short or a long video, then a results
 screen with Package, Compare options, Research and insights, and Before you
 publish tabs; `?tab=` keeps the tab, and old `?stage=` links open the tab that
-now holds that stage), the **Dashboard**, **History** (list, search, tri-state bulk
+now holds that stage; the Package tab opens with the channel package card when
+the run made one), the **Dashboard**, **History** (list, search, tri-state bulk
 selection, delete with confirmation, video linking, and a package detail panel
 that opens from a shareable `?run=` link), **Channel** (28-day analytics against
 the previous period, an uploads chart and table, learning, and linked packages),
@@ -182,6 +206,10 @@ research lab:
 - **Audits**: every package linked to a published video, with a field-by-field
   check of what went live against what was generated, performance by
   completed window, findings, the saved pre-publish checks and audit history.
+- **Video check**: one published video, read from its public data alone (a
+  few YouTube Data API quota units, never on load and never retried): its
+  facts, findings by severity with their source, and what public data cannot
+  show, with where to read each of those in YouTube Studio.
 - **Experiments**: planned and observational comparisons, assigning verified
   videos to each side, every status change the backend allows, and the saved
   comparison with its metrics and limits.
@@ -200,6 +228,126 @@ research lab:
   server already syncs during the connection; instead the Channel page
   refreshes a sync older than two minutes once per app session, guarded per
   QueryClient so navigating can never re-POST.
+- **Every page that writes a package asks which channel it is for.** The "This
+  video is for" control (`TargetChannelPicker`) is on the Creator form, each
+  idea's and demand snapshot's generate action, and the AI Shorts form. It
+  sends `target_channel` ("" for the connected channel, else the other
+  channel's name), blocks "Another channel" until it has a name, and remembers
+  the choice across those pages. Each result then says whose history was
+  applied, in the run's own words (`generation_trace.channel_history`).
+- **The channel package is shown as the server sent it, and only on the
+  Creator.** `/analyze` answers with `channel_package` for a channel the
+  backend holds a profile for, and `{}` otherwise; the type is `ChannelPackage`
+  in `src/api/types.ts`, with `ChannelTimingIdeas`, `ChannelTimingSlot` and
+  `ChannelTimingWindow` for its posting-time plan. `ChannelPackageCard`
+  (`components/creator/ChannelPackageCard.tsx`) draws it as the panel "Ready
+  for" plus the profile's name at the top of the Package tab in `pages/Creator.tsx`, above
+  the general package: the title choices, the description as it is pasted, the
+  tags on one line with the length YouTube counts, the posting-time plan, and
+  the server's notes. `hasChannelPackage` decides whether there is a card: one
+  is drawn whenever there is something to show (a title, a description, tags
+  or a plan), and a missing or empty object draws nothing. Each title is listed
+  once; a title the server moved down is shown only under "Moved down the
+  list", with its reason. The notes for titles, tags and the description are
+  printed under their own part. Every title, the description and the tags have
+  a copy button. Title lengths are counted with `Array.from`, so an emoji is
+  one character, as the backend counts it. The card takes the run's
+  `generation_quality` and shows `FailedGateChip` for a RED package. It
+  rebuilds, ranks and judges nothing, and no sentence on it says a title or a
+  posting time is better: the plan's wording is the server's. The backend never
+  stores the object, so History and the saved-run pages have no card and no
+  code for one. Tests: `components/creator/ChannelPackageCard.test.tsx`, and
+  "Creator results: the package shaped for the channel" in
+  `pages/Creator.test.tsx`.
+- **The channel package fields are a second optional card on the Creator
+  form.** `CHANNEL_PACKAGE_FIELDS` in `components/creator/SetupScreen.tsx`
+  lists the seven fields: `title_ideas`, `tag_ideas`, `description_line`,
+  `uploads_per_day`, `description_facts`, `sources` and `credits`. They are
+  drawn in their own `OptionalCard`, "For your channel package (optional)",
+  below "More details (optional)"; it is closed at first, counts its own
+  filled fields and opens itself when a field inside has an error. The limits
+  in `schemas/creator.ts` are the backend's: 600 characters for the title and
+  tag ideas, 300 for the line, 1,500 for the facts, 2,000 each for sources and
+  credits. `uploads_per_day` is typed as text, accepts one digit from 0 to 6
+  and is sent as a number. Like the other optional fields, each is sent only
+  when filled. The form does not ask which channels have a profile: the fields
+  are always offered and the backend ignores them for a channel without one.
+  Tests in `pages/Creator.test.tsx`: the filled fields are sent and only
+  those, a number the backend would reject is refused, and the last run's
+  values are shown again when editing.
+- **Upload timing shows a slot only when the server's test passed on a current
+  answer.** The one way to a slot is `pattern_status === "passed"` together
+  with `stale === false` (`lib/uploadTiming.ts`); `basis`, `personalized` and a
+  day and time sitting in the payload earn nothing. Every other status says why
+  and shows no slot: no slot separates, not confirmed at two looks, posting
+  times and the upload schedule changed together
+  (`slot_confounded_with_period`), early view counts that depend on the upload
+  hour, not enough history, coverage unknown, or the
+  video is for another channel; a status this build does not know gets "No
+  posting time is recommended". A saved answer marked `stale: true`, one that
+  names a slot with no `stale: false` beside it, and the fixed "general
+  starting window" of older runs all read "Computed with the older method" and
+  show no slot, with the server's rewritten paragraph when it sent one
+  (`stale_saved_result`) and never the old paragraph that named the slot. The
+  server's `explanation` already contains YouTube's statement, its source and
+  the audience-activity sentence, so those are taken out of it and each is
+  shown once, the statement with its source link.
+- **The verdict is never shown as accurate unless accuracy was verified.** A
+  GREEN whose `sections.accuracy.status` is not "verified" reads "Rules passed ·
+  accuracy not verified". Why it was not verified comes from
+  `sections.accuracy.not_verified_reason`, a code that `lib/gate.ts` puts into
+  plain words; a code it does not know is named neutrally.
+- **Tags: searched, not found, not checked.** The gate sends `searched`,
+  `not_found` (asked, nothing close), `not_asked` (the lookup could not be
+  made) and `unknown` (no search record) in `sections.tags`; `not_searched`
+  repeats `not_found` and is not added again. The verdict row reads "N
+  searched on YouTube · N not found · N not checked", where "not checked" is
+  `not_asked` + `unknown`. Tags that were only not asked about do not warn. A
+  gate from before the two were sent apart counted both under `not_searched`:
+  the row then tells them apart from the package's own tag rows
+  (`keyword_research.selected_keywords[].demand_state`) when those add up to
+  the gate's count, and otherwise names the two together.
+- **Video check tells a spent quota from a rate limit.** Only the exact code
+  `quota_exhausted` is the day's YouTube quota (no retry is offered; the reset
+  time is shown from `details.resets_at` when the server sends it). Any other
+  429 is the app's own request limit, and says "Try again in N seconds" when
+  the server sends `details.retry_after_seconds`.
+- **Video check findings are grouped by the server's `group`** ("context" or
+  "check"). The list of context IDs in `lib/videoCheckFormat.ts` is read only
+  for a report without `group`.
+- **The accuracy panel reads `generation_trace` when a run has one**: "Model
+  review: read N lines that ship, refused M of the written ones"
+  (`fidelity_review.shipped_items` and `rejected`; the older "read N lines,
+  refused M" from `items` / `rejected` on a trace without the shipped counts),
+  "Reviewed by <model>" in small print, and a note when the titles shown were
+  taken from the script because the written ones were refused
+  (`final_title_fallback`, whose `passed` flag says whether those titles were
+  accepted; a trace without the flag is read from the gate's accepted list).
+  Under the description, a quiet line says when it is the creator's own words
+  because the written one was refused (`description_fallback`).
+- **"Accepted, evidence not quoted" is not verified.** When the gate's reason
+  is `supported_without_evidence` the accuracy row says "The review agreed but
+  did not quote your script for N lines, so they count as not verified", and
+  nothing on the panel says the review did not read the wording, because it
+  did. Rows of `sections.accuracy.rejected` marked `replaced` are folded under
+  "Refused earlier and replaced": they are not in the package and fail nothing.
+- **Tags and hashtags the model review dropped are listed in the Tags row**,
+  from the gate's `irrelevant_tag` / `irrelevant_hashtag` notes: "Removed as
+  off-topic: <tag> — <the model's reason>", folded when there are more than
+  three, and not repeated in the list of warnings.
+- **A thumbnail line is shown as a suggestion only when the server suggested
+  one** (`thumbnailLineView` in `lib/packages.ts`). `thumbnail_source` is
+  "creator_direction", "writer" (written for this title), "title" or "none".
+  With "none" the text is empty: the page says "No thumbnail line suggested:
+  write your own" with the server's `thumbnail_note`, and the mock shows a
+  small plain label in place of the lettering. An older run's "fallback"
+  source or "WATCH THIS" placeholder is treated the same way.
+- **Channel learning examples carry the server's labels and claim nothing.**
+  Recent videos are listed under `examples_label`; the top of the compared
+  list (`top_videos`, or an older sync's `best_videos`) under
+  `top_videos_label`, as plain facts. No heading or note of this app calls a
+  list leading, winning or a formula; a pattern, when one is found, is about a
+  stated attribute and is told in the server's own `recommendation`.
 - **`on_screen_text` and `audience_type`** are accepted by the API but were
   never wired into the legacy Creator form, so they are left out here too.
 - **Fallback vocabulary is standardised.** The legacy mixed "Not available",

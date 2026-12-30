@@ -1,0 +1,16 @@
+# Overrides for running on an instabox.sh machine. Used on top of compose.yaml:
+#
+#   docker compose -f compose.yaml -f compose.instabox.yaml up -d --build
+#
+# (scripts/instabox/up.sh does this.) See docs/DEPLOY_INSTABOX.md.
+services:
+  win-engine:
+    # Reachable from the machine's published port. On the laptop the port is
+    # bound to 127.0.0.1; here the only way in is the port instabox publishes,
+    # which must be published as private (token-gated): the app has no login.
+    ports: !override
+      - "8000:8000"
+    # The database and its backups live on the machine's persistent disk.
+    # No cloud-sync certificate is mounted: cloud sync stays off here.
+    volumes: !override
+      - ${SEO_YT_DATA_DIR:-/data/seo-yt/data}:/app/runtime/data

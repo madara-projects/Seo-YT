@@ -129,6 +129,8 @@ function holdResearch() {
 beforeEach(() => {
   snapshots = [SNAPSHOT];
   generateFails = false;
+  // The channel choice is remembered across pages; each test starts from the connected channel.
+  localStorage.clear();
   fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
     const path = String(url);
     const method = init?.method ?? "GET";
@@ -222,6 +224,37 @@ describe("DemandPage", () => {
     expect(await screen.findByText("Package saved to History as run #42.")).toBeInTheDocument();
     expect(screen.getByRole("link", { name: /Open in History/ })).toHaveAttribute("href", "/history?run=42");
     expect(posts("/api/demand/research/7/generate")).toHaveLength(1);
+    // The connected channel is sent as an empty target_channel.
+    expect(JSON.parse(String(posts("/api/demand/research/7/generate")[0]![1]?.body))).toEqual({ target_channel: "" });
+    expect(screen.queryByTestId("channel-note")).not.toBeInTheDocument();
+  });
+
+  it("asks which channel the package is for, and sends another channel's name", async () => {
+    const user = userEvent.setup();
+    renderPage("/demand?snapshot=7");
+
+    const generate = await screen.findByRole("button", { name: "Generate package" });
+    const channel = screen.getByRole("group", { name: "This video is for" });
+    expect(within(channel).getByRole("radio", { name: /My connected channel/ })).toBeChecked();
+
+    // Another channel needs its name before a package can be written for it.
+    await user.click(within(channel).getByRole("radio", { name: /Another channel/ }));
+    expect(generate).toBeDisabled();
+    expect(within(channel).getByText("Name the channel this video is for, or choose your connected channel.")).toBeInTheDocument();
+
+    await user.type(within(channel).getByLabelText("Channel name"), "  Therla Bro Facts ");
+    expect(generate).toBeEnabled();
+    await user.click(generate);
+
+    expect(await screen.findByText("Package saved to History as run #42.")).toBeInTheDocument();
+    expect(JSON.parse(String(posts("/api/demand/research/7/generate")[0]![1]?.body))).toEqual({
+      target_channel: "Therla Bro Facts",
+    });
+    // Remembered for the next package, on this page or in the Creator.
+    expect(JSON.parse(localStorage.getItem("win-engine-target-channel") ?? "{}")).toEqual({
+      target_channel_mode: "other",
+      target_channel: "Therla Bro Facts",
+    });
   });
 
   it("reports a generation failure with its request ID", async () => {

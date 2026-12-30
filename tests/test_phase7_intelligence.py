@@ -11,7 +11,7 @@ from win_engine.core.config import Settings
 from win_engine.core.schemas import CreateWatchChannelRequest
 from win_engine.feedback.history_store import HistoryStore
 from win_engine.feedback.intelligence_store import IntelligenceStore, duration_seconds
-from win_engine.feedback.migrations import CURRENT_SCHEMA_VERSION, prepare_database
+from win_engine.feedback.migrations import CURRENT_SCHEMA_VERSION, ClosingConnection, prepare_database
 from win_engine.ingestion.youtube_client import YouTubeClient
 
 # Demand counts "recent" against the real clock, so the sample must stay recent.
@@ -32,11 +32,11 @@ class Phase7StoreTests(unittest.TestCase):
         self.assertTrue({'watchlist_channels','watchlist_videos','watchlist_video_snapshots','watchlist_outlier_analyses','demand_research_snapshots'}<=names)
     def test_v4_to_v5_backup_preserves_idea(self):
         new=['demand_research_snapshots','watchlist_outlier_analyses','watchlist_video_snapshots','watchlist_videos','watchlist_channel_snapshots','watchlist_channels']
-        with sqlite3.connect(self.path) as c:
+        with sqlite3.connect(self.path, factory=ClosingConnection) as c:
             for table in new:c.execute(f'drop table {table}')
             c.execute('delete from schema_migrations where version=5');c.execute('pragma user_version=4');c.execute("insert into content_ideas(topic,status,created_at,updated_at) values('keep','idea','x','x')")
         result=prepare_database(self.path);self.assertEqual((result.old_version,result.new_version),(4,CURRENT_SCHEMA_VERSION));self.assertTrue(Path(result.backup_path).exists())
-        with sqlite3.connect(self.path) as c:self.assertEqual(c.execute('select topic from content_ideas').fetchone()[0],'keep');self.assertEqual(c.execute('pragma foreign_key_check').fetchall(),[])
+        with sqlite3.connect(self.path, factory=ClosingConnection) as c:self.assertEqual(c.execute('select topic from content_ideas').fetchone()[0],'keep');self.assertEqual(c.execute('pragma foreign_key_check').fetchall(),[])
         Path(result.backup_path).unlink(missing_ok=True)
     def test_channel_creation_duplicate_archive_restore(self):
         c=self.store.create_channel({'channel_id':'UC-one','title':'One','subscriber_count':'12','video_count':'6'},'note')

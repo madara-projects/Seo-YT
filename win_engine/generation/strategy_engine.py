@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
+import json
 import logging
 import re
 from typing import Any
 
 from win_engine.analysis.content_auditor import audit_content_package
-from win_engine.analysis.creator_brief import creator_topic
+from win_engine.analysis.creator_brief import CHANNEL_FIELDS, brief_channel, creator_topic, saved_for_same_channel
 from win_engine.analysis.generation_quality import (
     apply_quality_gate,
     candidate_mechanism,
@@ -24,7 +25,9 @@ from win_engine.analysis.generation_quality import (
 from win_engine.analysis.package_builder import build_title_thumbnail_packages, title_gate_status
 from win_engine.analysis.gap_engine import analyze_opportunity_gaps
 from win_engine.analysis.language_engine import build_language_strategy
-from win_engine.analysis.keyword_research import select_final_tags
+from win_engine.analysis.keyword_research import (
+    hashtag_source_tags, narration_text, observed_suggestions, select_final_tags,
+)
 from win_engine.analysis.topic_lock import hashtag_from_phrase, source_lead_phrase, strip_lead_in
 from win_engine.analysis.pacing_engine import analyze_script_pacing
 from win_engine.analysis.source_cues import affirmed_feeling_words, feeling_words, source_quote, timestamp_line
@@ -98,23 +101,33 @@ def build_seo_package(
     audience_type = str(language_context.get("audience_type", "general"))
     selected_language = resolve_output_language(language_context)
 
-    try:
-        channel_learning = channel_performance_learning(
-            history_store.database_path,
+    # Which channel the package is for. The stored results, cohorts and upload
+    # history are the connected channel's: a package for another channel gets
+    # none of them, only the titles of earlier packages saved for that channel.
+    channel = channel_context(history_store, creator_brief)
+    name_connected_channel(creator_brief, channel)
+    other_channel = channel["channel_scope"] == "other"
+    if other_channel:
+        channel_learning = _other_channel_learning(channel)
+    else:
+        try:
+            channel_learning = channel_performance_learning(
+                history_store.database_path,
+                format_filter=str((creator_brief or {}).get("video_format") or "").strip() or None,
+                language_filter=selected_language,
+                snapshot_window="24h",
+            )
+        except Exception as exc:
+            logger.warning("Channel performance learning is unavailable: %s", type(exc).__name__)
+            channel_learning = {}
+    channel_learning["recent_titles"], channel_learning["published_titles"] = _titles_of_other_videos(
+        history_store, script, channel=channel,
+    )
+    if not other_channel:
+        channel_learning["cohort"] = history_store.cohort_analytics(
             format_filter=str((creator_brief or {}).get("video_format") or "").strip() or None,
             language_filter=selected_language,
-            snapshot_window="24h",
         )
-    except Exception as exc:
-        logger.warning("Channel performance learning is unavailable: %s", type(exc).__name__)
-        channel_learning = {}
-    channel_learning["recent_titles"], channel_learning["published_titles"] = _titles_of_other_videos(
-        history_store, script,
-    )
-    channel_learning["cohort"] = history_store.cohort_analytics(
-        format_filter=str((creator_brief or {}).get("video_format") or "").strip() or None,
-        language_filter=selected_language,
-    )
     # Generate only the selected language. Additional languages must be explicit
     # creator actions so a single video does not consume three Gemini requests.
     generation_brief = dict(creator_brief or {})
@@ -181,7 +194,8 @@ def build_seo_package(
         p["keyword_research"] = tag_evidence
         if is_short_content(script, creator_brief):
             p["hashtags"] = _short_hashtags(
-                tags, script, creator_brief, proposed=p.get("hashtags") or [], fallback=not generated,
+                hashtag_source_tags(tags, tag_evidence), script, creator_brief,
+                proposed=p.get("hashtags") or [], fallback=not generated, evidence=tag_evidence,
             )
         return p
 
@@ -202,6 +216,29 @@ def build_seo_package(
             *(str(item.get("entity") or "") for item in entity_signals if isinstance(item, dict)),
         ],
     )
+    # A package the rules refuse only for its description keeps its titles:
+    # the description is replaced once by the creator's own opening words (or
+    # the exact quote) and judged again. No provider request is made.
+    if quality_gate.get("verdict") == "RED" and quality_gate.get("accepted_candidates"):
+        cause = description_refusal(quality_gate)
+        own_words = source_only_description(script, creator_brief, pkg.get("hashtags") or []) if cause else ""
+        if own_words:
+            recovered = {**pkg, "description": own_words}
+            recovered_gate = evaluate_package_quality(
+                recovered, script=script, creator_brief=creator_brief, language=selected_language,
+                recent_titles=channel_learning.get("recent_titles") or [],
+                published_titles=channel_learning.get("published_titles") or [],
+                competitor_titles=[str(item.get("title") or "") for item in competitors],
+                tag_evidence=keyword_research,
+                tag_context=[
+                    *(str(item.get("keyword") or "") for item in keyword_signals if isinstance(item, dict)),
+                    *(str(item.get("entity") or "") for item in entity_signals if isinstance(item, dict)),
+                ],
+            )
+            adopted = recovered_gate.get("verdict") != "RED"
+            generation_trace["writer_description_fallback"] = {"used": adopted, "cause": cause}
+            if adopted:
+                pkg, quality_gate = recovered, recovered_gate
     # Gemini success is not package success.  A final RED package gets one
     # deterministic, source-only fallback pass through the exact same tag and
     # quality contracts.  This does not make another provider request.
@@ -218,7 +255,9 @@ def build_seo_package(
         )
         safe["tags"] = safe_tags
         if is_short_content(script, creator_brief):
-            safe["hashtags"] = _short_hashtags(safe_tags, script, creator_brief, fallback=True)
+            safe["hashtags"] = _short_hashtags(
+                hashtag_source_tags(safe_tags, safe_evidence), script, creator_brief, fallback=True,
+                evidence=safe_evidence)
         safe["keyword_research"] = safe_evidence
         safe_trace = dict(generation_trace)
         safe_events = list(safe_trace.get("events") or [])
@@ -262,7 +301,9 @@ def build_seo_package(
             )
             minimal["tags"] = minimal_tags
             if is_short_content(script, creator_brief):
-                minimal["hashtags"] = _short_hashtags(minimal_tags, script, creator_brief, fallback=True)
+                minimal["hashtags"] = _short_hashtags(
+                    hashtag_source_tags(minimal_tags, minimal_evidence), script, creator_brief, fallback=True,
+                    evidence=minimal_evidence)
             minimal_gate = evaluate_package_quality(
                 minimal, script=script, creator_brief=creator_brief, language=selected_language,
                 recent_titles=channel_learning.get("recent_titles") or [],
@@ -290,6 +331,9 @@ def build_seo_package(
             quality_gate = minimal_gate
             if selected_language not in fallback_languages:
                 fallback_languages.append(selected_language)
+    effective_generation_source = "fallback" if selected_language in fallback_languages else generation_source
+    # What the writer was actually given; a package the local fallback wrote used none of it.
+    personalization = channel_evidence_used(channel, channel_learning, generation_source=effective_generation_source)
     rejected_opportunities = [
         {
             "keyword": str(item.get("keyword") or item.get("candidate") or ""),
@@ -321,11 +365,16 @@ def build_seo_package(
         ],
         "final_quality_verdict": quality_gate.get("verdict"),
         "final_quality_reasons": [item.get("code") for item in quality_gate.get("issues") or []],
+        # Whose history this package was written against, for the page to show.
+        "channel_scope": channel["channel_scope"],
+        "channel_history": {
+            **channel_history_trace(channel, channel_learning, personalization),
+            "evidence_status": personalization.get("status"),
+        },
     })
     pkg["generation_trace"] = generation_trace
     pkg = apply_quality_gate(pkg, quality_gate)
     multilang[selected_language] = pkg
-    effective_generation_source = "fallback" if selected_language in fallback_languages else generation_source
 
     title = pkg["title"]
     description = pkg["description"]
@@ -333,9 +382,6 @@ def build_seo_package(
     hashtags = pkg["hashtags"]
     variant_titles = list(pkg["variants"]) or [title]
 
-    package_intents = ["Search", "Browse", "Existing audience", "Alternative", "Alternative"]
-    # What the writer was actually given; a package the local fallback wrote used none of it.
-    personalization = evidence_trace(channel_learning, generation_source=effective_generation_source)
     competitor_titles = [
         str(item.get("title") or "")
         for item in research.get("youtube_results", [])
@@ -361,11 +407,17 @@ def build_seo_package(
             "score": quality_score,
             "estimated_ctr": None,
             "character_count": len(variant),
-            "package_intent": package_intents[index] if index < len(package_intents) else "Alternative",
+            # The kind of framing, not a YouTube surface: the first title was
+            # labelled "Search" and the second "Browse" by their position in
+            # the list, which nothing had established. The packages label
+            # each title by what it does (package_builder.package_intent_for_title).
+            "package_intent": mechanism,
             "mechanism": mechanism,
             # The label may already end in "framing" ("direct topic framing").
-            "reason": f"Offers a distinct {mechanism if mechanism.endswith('framing') else mechanism + ' framing'} while preserving the creator source.",
-            "discovery_surface": package_intents[index] if index < len(package_intents) else "Alternative",
+            # Says what kind of title it is and nothing more: whether it is
+            # accurate to the script is the quality gate's finding, not this line's.
+            "reason": f"A distinct {mechanism if mechanism.endswith('framing') else mechanism + ' framing'} of your script.",
+            "discovery_surface": mechanism,
             "evidence_used": personalization,
             "tradeoffs": ["Generated suggestion, not observed performance evidence.", "No reach or CTR outcome is guaranteed."],
             "quality_gate": title_gate_status(variant, quality_gate, source="writer_quality_gate"),
@@ -383,10 +435,17 @@ def build_seo_package(
             for v in title_variants_data
         ],
     }
+    # The line the writer wrote for each title (seo_writer's "thumbnail_lines",
+    # keyed by title). A local fallback package has none.
+    writer_lines = {
+        str(key): str(line) for key, line in (pkg.get("thumbnail_lines") or {}).items()
+        if isinstance(key, str) and isinstance(line, str) and line.strip()
+    } if isinstance(pkg.get("thumbnail_lines"), dict) else {}
     title_thumbnail_packages = build_title_thumbnail_packages(
         title_variants_data,
         creator_brief,
         competitor_titles=[str(item.get("title") or "") for item in research.get("youtube_results", []) if isinstance(item, dict)],
+        writer_lines=writer_lines,
     )
 
     short_form = is_short_content(script, creator_brief)
@@ -489,9 +548,19 @@ def build_seo_package(
         "keyword_research": keyword_research,
         "creator_brief": creator_brief,
         "history_run_id": history_run_id,
+        # The channel this package is for ("connected" | "other" |
+        # "none_connected"), resolved once here for every later stage.
+        "channel_scope": channel["channel_scope"],
+        "channel": channel,
         # Inputs the post-processor needs to judge and score its final titles
         # the way this stage did. The title history predates this run's record.
         "channel_learning": channel_learning,
+        # The brief the writer was given (research targets and searched
+        # phrases included), so the one refinement request and a final
+        # source-only fallback are written from the same brief.
+        "generation_brief": generation_brief,
+        # The writer's thumbnail line per title, for the final package builder.
+        "thumbnail_lines": writer_lines,
         "title_scoring": title_scoring,
         "learning_summary": learning_summary,
         "internal_scorecard": internal_scorecard,
@@ -519,19 +588,315 @@ def _script_key(value: Any) -> str:
     return " ".join(str(value or "").split()).casefold()
 
 
+def channel_context(history_store: HistoryStore, creator_brief: dict[str, Any] | None) -> dict[str, str]:
+    """The channel a package is for: the brief's own statement, else what the store shows.
+
+    A brief that states no channel (a caller that does not ask, a package from
+    before the field existed) is for the connected channel when there is one,
+    as every package used to be.
+    """
+
+    channel = brief_channel(creator_brief)
+    connected_id, connected_title = _connected_channel_now(history_store)
+    if not channel["channel_scope"]:
+        channel = {**channel, "channel_scope": "connected" if connected_id else "none_connected",
+                   "channel_id": connected_id}
+    if channel["channel_scope"] == "connected" and not channel["channel_title"] and (
+            not channel["channel_id"] or channel["channel_id"] == connected_id):
+        # A package for the connected channel names it, so History can.
+        channel = {**channel, "channel_id": channel["channel_id"] or connected_id, "channel_title": connected_title}
+    if channel["channel_scope"] == "other":
+        # Whether any channel is connected, for the sentence that explains
+        # why no history was applied ("not the connected one" is untrue when
+        # none is connected).
+        channel = {**channel, "connected_now": "yes" if connected_id else "no"}
+    return channel
+
+
+def _connected_channel_now(history_store: HistoryStore) -> tuple[str, str]:
+    """(id, title) of the channel connected now; ("", "") when none is, or the store cannot say."""
+
+    try:
+        connected_id = str(history_store.connected_channel_id() or "").strip()
+    except Exception as exc:
+        logger.warning("The connected channel could not be read: %s", type(exc).__name__)
+        return "", ""
+    if not connected_id:
+        return "", ""
+    try:
+        with history_store._connect() as connection:
+            row = connection.execute(
+                "SELECT channel_title FROM youtube_channel_connection WHERE id = 1 AND channel_id = ?",
+                (connected_id,)).fetchone()
+    except Exception as exc:  # the title is only a name to show; the id decides
+        logger.warning("The connected channel's title could not be read: %s", type(exc).__name__)
+        row = None
+    return connected_id, str(row[0] or "").strip() if row else ""
+
+
+def name_connected_channel(creator_brief: dict[str, Any] | None, channel: dict[str, str]) -> None:
+    """Write the connected channel's id and title into a brief that says "connected" without them.
+
+    The brief is saved with the run. One saved as "connected" with no title
+    gave a History row that could not name its channel, and a later run could
+    not tell which connected channel the package had been for. Only a brief
+    that itself states the connected channel is completed; nothing is added
+    to one that states no channel.
+    """
+
+    if not isinstance(creator_brief, dict) or channel.get("channel_scope") != "connected":
+        return
+    if brief_channel(creator_brief)["channel_scope"] != "connected":
+        return
+    for field in ("channel_id", "channel_title"):
+        if channel.get(field) and not str(creator_brief.get(field) or "").strip():
+            creator_brief[field] = channel[field]
+
+
+def _other_channel_learning(channel: dict[str, str]) -> dict[str, Any]:
+    """What the writer may learn from when the package is for a channel that is not connected: nothing.
+
+    The keys the writer's learning block and the title checks read are all
+    present and empty, so no example video, pattern finding or cohort size of
+    the connected channel can reach a prompt. The title lists are filled in
+    afterwards from packages saved for this same channel.
+    """
+
+    return {
+        "channel_scope": "other",
+        "target_channel": channel.get("target_channel") or "",
+        "learning_allowed": False,
+        "best_videos": [],
+        "top_videos": [],
+        "recommendation": "",
+        "sample_size": 0,
+        "linked_video_count": 0,
+        "pattern_signal": {},
+        "cohort": {"learning_allowed": False, "sample_size": 0, "status": "other_channel_not_applied"},
+    }
+
+
+def _other_channel_reason(channel: dict[str, str]) -> str:
+    name = str(channel.get("target_channel") or channel.get("channel_title") or "").strip()
+    if channel.get("connected_now") == "no":
+        # After a disconnect there is no "connected one" to contrast with.
+        return (
+            f"This package is for the channel you named{f' ({name})' if name else ''}. No YouTube channel is "
+            "connected, so this tool holds no video results, title examples or upload history for it, and none "
+            "were used."
+        )
+    return (
+        f"This package is for another channel{f' ({name})' if name else ''}, not the connected one. "
+        "The connected channel's video results, title examples and upload history describe a different "
+        "audience, so none of them were used."
+    )
+
+
+def channel_evidence_used(
+    channel: dict[str, str], channel_learning: dict[str, Any] | None, *, generation_source: str | None = None,
+) -> dict[str, Any]:
+    """What channel evidence shaped the package, in the shape evidence_trace returns.
+
+    For the connected channel (or none) that is evidence_trace itself. For
+    another channel the answer is that nothing was applied, and why: five
+    science-channel packages were each stamped "The writer was shown 3 leading
+    videos from 39 comparable linked videos", which were quote videos.
+    """
+
+    if channel.get("channel_scope") != "other":
+        return evidence_trace(channel_learning, generation_source=generation_source)
+    learning = channel_learning or {}
+    reason = _other_channel_reason(channel)
+    kept = sum(1 for title in (learning.get("recent_titles") or [])[:10] if str(title).strip())
+    if kept and generation_source != "fallback":
+        reason += (
+            f" The writer was given only the title{'' if kept == 1 else 's'} of {kept} earlier "
+            f"package{'' if kept == 1 else 's'} saved for this channel, to avoid repeating "
+            f"{'it' if kept == 1 else 'them'}."
+        )
+    return {
+        "status": "other_channel_not_applied",
+        "pattern_status": None,
+        "examples_supplied": 0,
+        "generation_source": generation_source,
+        "learning_allowed": False,
+        "confidence": "Not applied",
+        "sample_size": 0,
+        "window": "24h",
+        "evidence_source": "none",
+        "reason": reason,
+        "message": reason,
+        "channel_scope": "other",
+        "target_channel": str(channel.get("target_channel") or ""),
+    }
+
+
+# What the connected channel's history did for a package, by what the writer
+# was really given (the personalization block's status, see evidence_trace):
+# (what the label says, what the reason adds).
+_CONNECTED_HISTORY_USE = {
+    "examples_supplied": (
+        "applied",
+        "Its leading videos were shown to the writer as examples, and its earlier titles were checked for repetition.",
+    ),
+    "context_only": (
+        "available, no reliable pattern, examples not used",
+        "No tested pattern was found in its results, so no example video was shown to the writer. The writer "
+        "was told that no pattern applies, and the channel's earlier titles were checked for repetition.",
+    ),
+    "insufficient_evidence": (
+        "too few comparable videos, not used",
+        "Too few of its videos have a completed window to compare, so nothing was learned from them; "
+        "only its earlier titles were checked for repetition.",
+    ),
+    "not_applied": (
+        "not used (the local fallback wrote this package)",
+        "The local fallback wrote this package from your script alone; only the channel's earlier titles "
+        "were checked for repetition.",
+    ),
+}
+# A tested finding about the channel's videos reached the writer as one
+# sentence. No example video does any more: the leading videos of a channel
+# are never taken for a pattern (channel_learning.learning_summary).
+_CONNECTED_FINDING_USE = (
+    "one tested finding given to the writer, no example video",
+    "One finding about its videos passed the tool's test and was given to the writer as a sentence, with its "
+    "limits. No example video was shown, and the channel's earlier titles were checked for repetition.",
+)
+
+
+def channel_history_trace(
+    channel: dict[str, str], channel_learning: dict[str, Any] | None, evidence: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """One line for the page: whose history this package was written against, and what it was used for.
+
+    ``evidence`` is the personalization block (channel_evidence_used).
+    ``applied`` is true only when the connected channel's results really
+    reached the writer, as example videos or as one tested finding:
+    "applied" used to be stamped on every package for the connected channel,
+    also when no pattern was found and nothing but the repetition check read
+    its history.
+    """
+
+    scope = str(channel.get("channel_scope") or "none_connected")
+    learning = channel_learning or {}
+    name = str(channel.get("channel_title") or channel.get("target_channel") or "").strip()
+    applied = False
+    if scope == "other":
+        label = f"Channel history: not applied (other channel{f': {name}' if name else ''})"
+        reason = _other_channel_reason(channel)
+    elif scope == "connected":
+        status = str((evidence or {}).get("status") or "")
+        use, detail = _CONNECTED_HISTORY_USE.get(status, _CONNECTED_HISTORY_USE["context_only"])
+        applied = status == "examples_supplied"
+        signal = learning.get("pattern_signal") if isinstance(learning.get("pattern_signal"), dict) else {}
+        if (status == "context_only" and signal.get("status") == "pattern" and learning.get("learning_allowed")
+                and str(learning.get("recommendation") or "").strip()):
+            # The pattern check's sentence was in the writer's prompt (see
+            # seo_writer._build_channel_learning_block), so "no reliable
+            # pattern" would be untrue of this package.
+            use, detail = _CONNECTED_FINDING_USE
+            applied = True
+        label = f"Channel history: {use} ({name or 'connected channel'})"
+        reason = f"This package is for the connected channel. {detail}"
+    else:
+        label = "Channel history: none (no channel connected)"
+        reason = "No YouTube channel is connected, so there is no channel history to apply."
+    return {
+        "scope": scope,
+        "applied": applied,
+        "target_channel": str(channel.get("target_channel") or ""),
+        "channel_title": name,
+        "channel_id": str(channel.get("channel_id") or ""),
+        "label": label,
+        "reason": reason,
+        # How many earlier titles the repetition check compared against.
+        "titles_compared": {
+            "recent_generated": len(learning.get("recent_titles") or []),
+            "published": len(learning.get("published_titles") or []),
+        },
+    }
+
+
+def _saved_run_channels(history_store: HistoryStore, run_ids: list[int]) -> dict[int, dict[str, Any]]:
+    """The channel fields saved in each run's brief (payload ``creator_brief``), by run id.
+
+    Read with one query that extracts only those fields: loading fifty whole
+    packages to learn four short strings each is the alternative. A store that
+    cannot answer gives {}, which every caller reads as "no run says".
+    """
+
+    ids = [int(run_id) for run_id in run_ids]
+    if not ids:
+        return {}
+    paths = ", ".join(f"'$.creator_brief.{name}'" for name in CHANNEL_FIELDS)
+    try:
+        with history_store._connect() as connection:
+            rows = connection.execute(
+                f"SELECT id, CASE WHEN json_valid(payload_json) THEN json_extract(payload_json, {paths}) END "
+                f"FROM analysis_runs WHERE id IN ({', '.join('?' * len(ids))})",
+                ids,
+            ).fetchall()
+    except Exception as exc:
+        logger.warning("Saved packages' channels could not be read: %s", type(exc).__name__)
+        return {}
+    result: dict[int, dict[str, Any]] = {}
+    for run_id, raw in rows:
+        try:
+            values = json.loads(raw) if raw else []
+        except (TypeError, ValueError):
+            values = []
+        if isinstance(values, list) and len(values) == len(CHANNEL_FIELDS):
+            result[int(run_id)] = dict(zip(CHANNEL_FIELDS, values))
+    return result
+
+
+def _published_title_of_run(history_store: HistoryStore, run_id: int) -> str:
+    """The live title of the video a run was published as, else the title chosen for it."""
+
+    link = history_store.published_video_link_by_run(int(run_id)) or {}
+    metadata = link.get("youtube_metadata")
+    title = (metadata.get("title") if isinstance(metadata, dict) else None) or link.get("selected_title")
+    return str(title or "").strip()
+
+
 def _titles_of_other_videos(
-    history_store: HistoryStore, script: str, limit: int = 10,
+    history_store: HistoryStore, script: str, limit: int = 10, *, channel: dict[str, str] | None = None,
 ) -> tuple[list[str], list[str]]:
-    """Recent generated and published titles, leaving out runs of this same script.
+    """Recent generated and published titles of this channel, leaving out runs of this same script.
 
     A re-run drafts the same video again, so its earlier titles are not a
     repetition across the channel. Counting them turned the third run of one
     script RED ("no_acceptable_title") while it shipped the same title.
+
+    ``channel`` is the channel the package is for (channel_context; worked out
+    from the store when not given). Titles are a channel's own: a package for
+    another channel is compared only with packages saved for that channel, and
+    the connected channel's lists leave those out (see saved_for_same_channel).
     """
 
     key = _script_key(script)
     runs = history_store.history_runs(limit=50)
+    current = channel if channel is not None else channel_context(history_store, None)
+    for_other_channel = current.get("channel_scope") == "other"
+    saved = _saved_run_channels(history_store, [run["id"] for run in runs])
+    this_channel = {run["id"] for run in runs if saved_for_same_channel(saved.get(run["id"]), current)}
     same_video = {run["id"] for run in runs if _script_key(run.get("query")) == key}
+    linked = [run for run in runs if run.get("linked_video_link_id") is not None]
+    if for_other_channel:
+        # Only this channel's own packages. A video of theirs verified for a
+        # channel that is not connected now is exactly that channel's video.
+        recent = [
+            str(run.get("title") or "").strip() for run in runs
+            if run["id"] in this_channel and run["id"] not in same_video and str(run.get("title") or "").strip()
+        ][:limit]
+        published = [
+            title for title in (
+                _published_title_of_run(history_store, run["id"]) for run in linked
+                if run["id"] in this_channel and run["id"] not in same_video
+            ) if title
+        ]
+        return recent, list(dict.fromkeys(published))[:limit]
     # A run published as a video verified for another channel, like that
     # video's title (recent_published_titles leaves it out too), is that
     # channel's history: repeating it is no repetition on this channel. An
@@ -539,20 +904,21 @@ def _titles_of_other_videos(
     other_channel = history_store.runs_published_on_other_channels()
     recent = [
         str(run.get("title") or "").strip() for run in runs
-        if run["id"] not in same_video and run["id"] not in other_channel and str(run.get("title") or "").strip()
+        if run["id"] in this_channel and run["id"] not in same_video and run["id"] not in other_channel
+        and str(run.get("title") or "").strip()
     ][:limit]
-    # The video an earlier run of this script was published as.
-    own_published: set[str] = set()
-    for run in runs:
-        if run["id"] in same_video and run.get("linked_video_link_id") is not None:
-            link = history_store.published_video_link_by_run(int(run["id"])) or {}
-            metadata = link.get("youtube_metadata")
-            title = (metadata.get("title") if isinstance(metadata, dict) else None) or link.get("selected_title")
-            if str(title or "").strip():
-                own_published.add(str(title).strip().casefold())
+    # The video an earlier run of this script was published as, and the videos
+    # of packages saved for another channel: a science video linked without
+    # that channel's sign-in is unverified, and its title sat in this list.
+    not_this_channels: set[str] = set()
+    for run in linked:
+        if run["id"] in same_video or run["id"] not in this_channel:
+            title = _published_title_of_run(history_store, run["id"])
+            if title:
+                not_this_channels.add(title.casefold())
     published = [
-        title for title in history_store.recent_published_titles(limit=limit + len(own_published))
-        if title.casefold() not in own_published
+        title for title in history_store.recent_published_titles(limit=limit + len(not_this_channels))
+        if title.casefold() not in not_this_channels
     ][:limit]
     return recent, published
 
@@ -609,11 +975,12 @@ _SCORE_STOPWORDS = {
     "a", "an", "and", "are", "for", "from", "how", "in", "is", "of", "on",
     "the", "this", "to", "with", "you", "your",
 }
-# Curiosity hooks. Scored by how many appear as whole words, because one hook
-# sharpens a title and several are keyword stuffing.
-_SCORE_HOOK_TERMS = {
-    "why", "when", "truth", "mistake", "secret", "hardest", "never", "realize", "what",
-}
+# What every title starts from. Until 0.14.0 a title earned up to 3.5 points
+# for sitting in a 30-62 character, 4-12 word band and up to 0.8 for a hook
+# word ("secret", "truth", "never"). YouTube names no title length other than
+# its 100-character limit and no word that earns reach, so neither is scored;
+# the flat start keeps scores on the scale earlier runs were saved with.
+_SCORE_BASE = 3.5
 
 
 def _score_tokens(text: str) -> list[str]:
@@ -625,19 +992,6 @@ def _score_tokens(text: str) -> list[str]:
 
 def _score_terms(text: str) -> set[str]:
     return {word for word in _score_tokens(text) if len(word) >= 3 and word not in _SCORE_STOPWORDS}
-
-
-def _reproduces_source(title_terms: set[str], source_terms: set[str]) -> bool:
-    """True when the title restates most of the source instead of sharpening a hook from it.
-
-    Measured on term coverage rather than substring containment, because a trailing
-    hashtag is enough to defeat a substring test while changing nothing a viewer reads.
-    A short excerpt of a quote is a legitimate title; the whole quote is not.
-    """
-
-    if len(source_terms) < 5:
-        return False
-    return len(title_terms & source_terms) / len(source_terms) >= 0.6
 
 
 def _scripts_differ(title_terms: set[str], source_terms: set[str]) -> bool:
@@ -661,21 +1015,21 @@ def _deterministic_score(
     context_text: str = "",
     competitor_titles: list[str] | None = None,
 ) -> float:
-    """Pre-publication title quality score; never presented as measured CTR."""
+    """A wording heuristic for a title before upload, 0 to 10; never a CTR or views estimate.
+
+    It counts three things: how much of the topic the title names, whether it
+    stands apart from the competitor titles research found, and whether it is
+    free of production notes and repeated punctuation. Length earns nothing
+    (YouTube's only limit is 100 characters, which the quality gate enforces),
+    hook words earn nothing, and a title that says what the source says, such
+    as a whole quote, loses nothing for it. Whether a title is accurate is the
+    quality gate's finding, not this number's.
+    """
     clean = re.sub(r"\s+", " ", title or "").strip()
     if not clean:
         return 0.0
     lowered = clean.casefold()
-    score = 0.0
-
-    # Length is judged on what a viewer reads, so trailing hashtags cannot pad a
-    # short title into the rewarded band.
-    visible = re.sub(r"#\w+", "", clean, flags=re.UNICODE).strip()
-    length = len(visible)
-    score += 2.0 if 30 <= length <= 62 else 1.2 if 20 <= length <= 70 else 0.5
-
-    words = _score_tokens(lowered)
-    score += 1.5 if 4 <= len(words) <= 12 else 0.8 if 3 <= len(words) <= 15 else 0.3
+    score = _SCORE_BASE
 
     title_terms = _score_terms(clean)
     topic_terms = _score_terms(topic)
@@ -692,12 +1046,6 @@ def _deterministic_score(
     else:
         coverage = len(title_terms & topic_terms) / len(topic_terms) if topic_terms else 0.0
         score += coverage * 3.0
-
-    if _reproduces_source(title_terms, source_terms):
-        score -= 1.5
-
-    hooks = len(_SCORE_HOOK_TERMS & set(words))
-    score += 0.8 if hooks == 1 else 0.4 if hooks == 2 else 0.0 if hooks == 0 else -0.8
 
     competitors = [_score_terms(item) for item in competitor_titles or [] if item]
     similarities = [len(title_terms & item) / max(len(title_terms | item), 1) for item in competitors]
@@ -734,18 +1082,25 @@ def _feeling_emoji(quote: str) -> str:
 
 def _short_hashtags(
     tags: list[str], script: str, creator_brief: dict[str, Any] | None, *,
-    proposed: list[str] | tuple[str, ...] = (), fallback: bool = False,
+    proposed: list[str] | tuple[str, ...] = (), fallback: bool = False, evidence: dict[str, Any] | None = None,
 ) -> list[str]:
-    """A Short's hashtags: #shorts, then #quotes and the quote's feeling, then the writer's and the tags'.
+    """A Short's hashtags: #quotes and the quote's feeling, or the writer's and the tags', then #shorts last.
 
-    A fallback quote Short keeps the first three only (#shorts #quotes
-    #heartbreak): a hashtag coined from a tag is one nobody follows.
+    A fallback quote Short keeps #quotes, its feeling and #shorts only: a
+    hashtag coined from a tag is one nobody follows. ``evidence`` is the tag
+    evidence: with the creator's own words and the search suggestions it
+    holds, a hashtag that joins two words is kept only when it is established
+    or viewers are seen typing it, here as in the final package stage. (This
+    stage used to skip that rule, so its gate judged hashtags the final stage
+    would never have offered.)
     """
 
     quote = source_quote(script, creator_brief)
     if fallback and quote:
         return focused_short_hashtags([], quote=quote)
-    return focused_short_hashtags(tags, quote=quote, proposed=proposed)
+    return focused_short_hashtags(
+        tags, quote=quote, proposed=proposed, context=narration_text(script, creator_brief),
+        searched=observed_suggestions(evidence))
 
 
 def _is_source_span(phrase: str, text: str) -> bool:
@@ -1025,6 +1380,281 @@ def _fallback_description(content: str, promise: str = "", max_words: int = 220)
     return "\n\n".join(paragraphs)
 
 
+# --- Fallback titles for an imagined scenario ---------------------------------
+#
+# A what-if script ("If every human vanished...", "Imagine leaving footprints in
+# snow on Marina Beach") describes something that has not happened. A fallback
+# title must say so too: stated flat, the same words are a false report.
+
+_HYPOTHETICAL_SOURCE = re.compile(
+    r"(?i)\b(?:what if|imagine|suppose|imaginary|hypothetical(?:ly)?|in this version)\b"
+)
+_HYPOTHETICAL_OPENER = re.compile(r"(?i)^\W*(?:what if|imagine|suppose|picture this|if)\b")
+_CONDITIONAL_VERB = re.compile(r"(?i)\b(?:could|would|might)\b")
+_HYPOTHETICAL_FRAMING = re.compile(
+    r"(?i)\b(?:what if|imagine|suppose|if|could|would|might|imaginary|hypothetical(?:ly)?|in this version)\b"
+)
+
+
+def _source_sentences(content: str) -> list[str]:
+    text = re.sub(r"\s+", " ", str(content or "")).strip()
+    return [part.strip() for part in re.split(r"(?<=[.!?।])\s+", text) if part.strip()]
+
+
+# Source rules that failed in this process, each logged once. A failure makes
+# every fallback title read as faithful at this stage (the final gate calls
+# the rules itself, so nothing wrong ships GREEN), and it used to do so
+# without a line in the log.
+_SOURCE_RULE_FAILURES: set[str] = set()
+
+
+def _log_source_rule_failure(rule: str, exc: Exception) -> None:
+    key = f"{rule}:{type(exc).__name__}"
+    if key in _SOURCE_RULE_FAILURES:
+        return
+    _SOURCE_RULE_FAILURES.add(key)
+    logger.warning(
+        "The source rule %s failed (%s), so fallback titles are not checked against the script at this stage; "
+        "the final gate still checks them. Logged once.", rule, type(exc).__name__,
+    )
+
+
+# --- A description made only of the creator's own words ------------------------
+#
+# When the rules or the model review refuse the written description, the
+# package is not lost over it: the description is replaced once by the
+# script's own opening (or the exact quote of a quote Short) and judged again.
+
+_HOOK_SHORT_SENTENCE_WORDS = 8
+_HOOK_MAX_WORDS = 100
+# How many sentences the hook may grow by to take in what the script says about its own opening.
+_HOOK_EXTRA_SENTENCES = 4
+# A sentence that takes back or reframes the one before it ("It is false.",
+# "That is what everyone says.", "Imagine that."). Used only when
+# analysis.source_fidelity.source_denies_next cannot be asked.
+_DENIAL_SENTENCE = re.compile(
+    r"(?i)\b(?:false|untrue|wrong|myths?|lies?|hoax|fake|debunked|misconception|"
+    r"not (?:quite|really|exactly|true|so|the case|real|right)|"
+    r"(?:isn't|wasn't|is not|was not) (?:quite |really |actually )?(?:true|real|right|so|the case)|"
+    r"never happened|didn't happen|imagine|what if|suppose|pretend|"
+    r"(?:that|this)(?: is| was|'s) what (?:\w+ ){0,3}(?:says?|said|thinks?|believes?|claims?)|"
+    r"(?:everyone|everybody|people|they) (?:says?|said|thinks?|believes?|claims?)|in reality|the truth)\b"
+)
+
+
+def _opening_is_taken_back(sentences: list[str], count: int) -> bool:
+    """Whether the script denies or reframes its first ``count`` sentences in the two that follow.
+
+    "Sharks never get cancer and their cartilage can cure yours. That claim
+    sold millions of pills. It is false.": the opening alone is the claim the
+    script exists to deny, and a description made of it states the myth.
+    """
+
+    following = sentences[count:count + 2]
+    if not following:
+        return False
+    try:
+        from win_engine.analysis.source_fidelity import source_denies_next
+
+        if source_denies_next(" ".join(sentences), count):
+            return True
+    except Exception as exc:  # the rule is absent or failed: the plain reading below decides
+        _log_source_rule_failure("source_denies_next", exc)
+    return any(_DENIAL_SENTENCE.search(sentence) for sentence in following)
+
+
+def source_only_description(script: str, brief: dict[str, Any] | None, hashtags: list[str] | None = None) -> str:
+    """A description built only from the creator's words: the exact quote, or the script's opening hook.
+
+    A quote Short gets its exact quote. Anything else gets the script's first
+    sentence, and the second with it when the first has fewer than eight
+    words ("Give Santa a sleigh that can teleport." alone is only the setup).
+    A blank line and the hashtag line follow when hashtags are given. "" when
+    the source has no sentence to use. Nothing is added or reworded.
+
+    Never a claim without its denial or its framing (REVIEW3 C1). When the
+    script goes on to take the opening back or reframe it ("It is false.",
+    "That is what everyone says.", "What if that really happened?"), the
+    sentences up to and including that one come with it. For a what-if script
+    whose opening does not itself say the scenario is imagined, the hook runs
+    on to the first sentence that says so, or is that sentence alone when it
+    comes late. Only a quote Short's exact quote is the creator's statement
+    as it stands; the script's own sentences are still read by the model
+    review like any other copy.
+    """
+
+    brief = brief if isinstance(brief, dict) else {}
+    content = str(script or brief.get("content") or "")
+    quote = ""
+    if is_short_content(content, brief):
+        quote = str(brief.get("exact_quote") or "").strip() or source_quote(content, brief)
+    if quote:
+        bare = quote.strip("“”\"")
+        prose = f"“{bare}”"
+    else:
+        lines = [line for line in content.splitlines() if not timestamp_line(line)]
+        sentences = _source_sentences(" ".join(lines))
+        count = 1
+        if sentences and len(sentences[0].split()) < _HOOK_SHORT_SENTENCE_WORDS:
+            count = 2
+        for _ in range(_HOOK_EXTRA_SENTENCES):
+            if count >= len(sentences) or not _opening_is_taken_back(sentences, count):
+                break
+            count += 1
+        hook = sentences[:count]
+        if hook and not any(_is_framed_sentence(sentence) for sentence in hook) and _source_is_hypothetical(
+                content, brief):
+            framed = next((index for index, sentence in enumerate(sentences) if _is_framed_sentence(sentence)), None)
+            if framed is not None:
+                # The framing travels with the opening; one that comes late stands alone.
+                hook = sentences[:framed + 1] if framed < count + _HOOK_EXTRA_SENTENCES else [sentences[framed]]
+        words = " ".join(hook).split()
+        # Unpunctuated text (a caption transcript) is one "sentence".
+        prose = " ".join(words[:_HOOK_MAX_WORDS])
+    if not prose.strip("“”"):
+        return ""
+    line = " ".join(dict.fromkeys(
+        tag if tag.startswith("#") else f"#{tag}"
+        for tag in (re.sub(r"\s+", "", str(item or "")) for item in hashtags or []) if tag.strip("#")
+    ))
+    return f"{prose}\n\n{line}" if line else prose
+
+
+def description_refusal(gate: dict[str, Any] | None) -> str:
+    """The code of the first reason a gate result refuses the description; "" when it does not.
+
+    Reasons are the gate's errors on the description (a rule, or the model
+    review's verdict), its critical quality findings on it, and the
+    description rows of its accuracy section that still stand.
+    """
+
+    gate = gate if isinstance(gate, dict) else {}
+    quality = gate.get("final_seo_quality") if isinstance(gate.get("final_seo_quality"), dict) else {}
+    for item in [*(gate.get("issues") or []), *(quality.get("critical_issues") or [])]:
+        if isinstance(item, dict) and item.get("field") == "description" and item.get("severity", "error") == "error":
+            return str(item.get("code") or "description_refused")
+    sections = gate.get("sections") if isinstance(gate.get("sections"), dict) else {}
+    accuracy = sections.get("accuracy") if isinstance(sections.get("accuracy"), dict) else {}
+    for row in accuracy.get("rejected") or []:
+        if isinstance(row, dict) and row.get("kind") == "description" and not row.get("replaced"):
+            return str(row.get("code") or "description_refused")
+    return ""
+
+
+def _is_framed_sentence(sentence: str) -> bool:
+    """Whether a sentence itself says the scenario is imagined.
+
+    A plain "If your stream drops, restart OBS" is an instruction: an opening
+    "if" counts only with could, would or might in the same sentence.
+    """
+
+    if not _HYPOTHETICAL_OPENER.match(sentence):
+        return False
+    return not re.match(r"(?i)^\W*if\b", sentence) or bool(_CONDITIONAL_VERB.search(sentence))
+
+
+def _framed_sentence(content: str) -> str:
+    """The creator's first sentence that itself says the scenario is imagined, or ""."""
+
+    return next((sentence for sentence in _source_sentences(content) if _is_framed_sentence(sentence)), "")
+
+
+def _source_is_hypothetical(content: str, brief: dict[str, Any] | None) -> bool:
+    """Whether the source describes an imagined scenario.
+
+    analysis.source_fidelity decides when it is installed (GATE_V3_PLAN 3.1).
+    Without it, the creator's own framing words decide.
+    """
+
+    try:
+        from win_engine.analysis.source_fidelity import source_is_hypothetical
+
+        return bool(source_is_hypothetical(content, brief))
+    except Exception as exc:  # the module is absent or failed: fall back to the plain reading below
+        _log_source_rule_failure("source_is_hypothetical", exc)
+    # The premise opens the video ("What if...", "Imagine...") or the creator
+    # says so in the brief. "Imagine how much time you'd save" in the middle of
+    # a tutorial does not make the tutorial imaginary.
+    stated = " ".join(str((brief or {}).get(field) or "") for field in ("claim_restrictions", "unique_angle"))
+    opening = _source_sentences(content)[:1]
+    return bool(_HYPOTHETICAL_SOURCE.search(stated) or (opening and _is_framed_sentence(opening[0])))
+
+
+def _title_fidelity_issues(title: str, content: str, brief: dict[str, Any] | None) -> list[str]:
+    """source_fidelity's issue codes for a title; none when that check is not installed or fails."""
+
+    try:
+        from win_engine.analysis.source_fidelity import fidelity_issues
+
+        return [str(code) for code in fidelity_issues(title, script=content, brief=brief, kind="title") or []]
+    except Exception as exc:
+        _log_source_rule_failure("fidelity_issues", exc)
+        return []
+
+
+def _title_words(title: str) -> tuple[str, ...]:
+    return tuple(unicode_words(title, min_length=1))
+
+
+def _source_faithful_titles(variants: list[str], content: str, brief: dict[str, Any] | None) -> list[str]:
+    """Fallback titles that do not state an imagined scenario as fact. Never empty when given a title.
+
+    A title the source check rejects is dropped while another remains. For an
+    imagined scenario the creator's own framed sentence leads, in their casing
+    ("If every human vanished, New York's subway could start flooding"), and
+    only variants that keep the framing follow it. With no framed sentence to
+    use, the title is marked as imagined rather than left as a flat statement.
+    """
+
+    titles = [str(title).strip() for title in variants if str(title or "").strip()]
+    if not titles:
+        return titles
+    clean = [title for title in titles if not _title_fidelity_issues(title, content, brief)]
+    if not _source_is_hypothetical(content, brief):
+        return clean or titles[:1]
+    framed = [title for title in clean if _HYPOTHETICAL_FRAMING.search(title)]
+    sentence = _framed_sentence(content)
+    lead = _uncut_title(sentence) if sentence else ""
+    if lead and not _title_fidelity_issues(lead, content, brief):
+        seen = {_title_words(lead)}
+        kept = [lead]
+        for title in framed:
+            if _title_words(title) not in seen:
+                seen.add(_title_words(title))
+                kept.append(title)
+        return kept
+    if framed:
+        return framed
+    marked = _uncut_title(f"Imagine: {(clean or titles)[0]}")
+    return [marked]
+
+
+def source_only_fallbacks(
+    primary_topic: str,
+    keyword_signals: list[dict[str, Any]] | None,
+    generation_brief: dict[str, Any] | None,
+    creator_brief: dict[str, Any] | None,
+) -> list[dict[str, Any]]:
+    """The two local packages this stage falls back to, richest first, for a later stage to do the same.
+
+    The content-specific package (its titles are spans of the creator's own
+    words) and then the minimal source-only one. No provider request is made.
+    The final gate in seo_generator uses their titles when the model review
+    rejects every generated title.
+    """
+
+    packages: list[dict[str, Any]] = []
+    for build in (
+        lambda: _content_specific_fallback(primary_topic, list(keyword_signals or []), generation_brief or creator_brief),
+        lambda: _safe_minimal_package(primary_topic, creator_brief),
+    ):
+        try:
+            packages.append(build())
+        except Exception as exc:  # a fallback that cannot be built is skipped, never raised
+            logger.warning("A source-only fallback package could not be built: %s", type(exc).__name__)
+    return packages
+
+
 def _safe_minimal_package(primary_topic: str, creator_brief: dict[str, Any] | None = None) -> dict[str, Any]:
     """Last-resort source-only package used when a richer fallback is RED.
 
@@ -1052,7 +1682,7 @@ def _safe_minimal_package(primary_topic: str, creator_brief: dict[str, Any] | No
         # The whole script as one paragraph ran past YouTube's 5,000-character
         # limit; the creator's sentences are bounded as the richer fallback's are.
         description = _fallback_description(content) or body.rstrip(".") + "."
-        title = _uncut_title(body)
+        title = _source_faithful_titles([_uncut_title(body)], content or body, brief)[0]
     return {
         "title": title,
         "variants": [title],
@@ -1122,6 +1752,8 @@ def _content_specific_fallback(
                 candidate = _uncut_title(body[:1].upper() + body[1:])
                 if all(candidate.casefold() != existing.casefold() for existing in variants):
                     variants.append(candidate)
+        # An imagined scenario keeps its "what if" in the title; see above.
+        variants = _source_faithful_titles(variants, content or topic, brief)
         description = _fallback_description(content or topic, promise)
 
     signals = [str(item.get("keyword") or "") for item in keyword_signals or []]
@@ -1151,7 +1783,7 @@ def _content_specific_fallback(
     ]
 
     if quote and is_shorts:
-        # #shorts, #quotes and the hashtag of the feeling the quote names;
+        # #quotes, the hashtag of the feeling the quote names, then #shorts;
         # "#DeepThoughts #Solitude" for any quote with "silence" in it named
         # a theme no one chose.
         hashtags = focused_short_hashtags([], quote=quote)
@@ -1159,10 +1791,13 @@ def _content_specific_fallback(
         # A readable label of three words at most, never the topic's first
         # three words ("#TcpEstablishesA", "#SheKeptChecking").
         hashtags = [hashtag_from_phrase(topic)]
-        if is_shorts:
-            hashtags.insert(0, "#shorts")
         if not quote:
             hashtags.append(_visual_hashtag(str(brief.get("visual_requirements") or "")))
+        hashtags = list(dict.fromkeys(item for item in hashtags if item))
+        if is_shorts:
+            # YouTube shows the first three hashtags by the title, so the ones
+            # that name the video lead and #shorts closes the list.
+            hashtags = [*[item for item in hashtags if item.casefold() != "#shorts"][:2], "#shorts"]
     hashtags = list(dict.fromkeys(item for item in hashtags if item))[:3]
     # A keyword signal is offered only as the creator wrote it: word pairs
     # joined across a sentence break or a dropped word ("rain. On-screen" gave

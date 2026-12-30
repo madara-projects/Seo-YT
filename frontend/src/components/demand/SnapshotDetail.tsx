@@ -23,6 +23,9 @@ import { StepFlow } from "@/components/research/StepFlow";
 import { apiErrorMessage, apiRequestId, formatApiError } from "@/api/client";
 import { useGenerateFromDemand } from "@/hooks/useDemand";
 import { formatDuration, useElapsedSeconds } from "@/hooks/useElapsed";
+import { TargetChannelPicker } from "@/components/creator/TargetChannelField";
+import { useTargetChannelChoice } from "@/hooks/useTargetChannel";
+import { targetChannelBlocker, targetChannelValue } from "@/lib/targetChannel";
 import { useRecordActivity } from "@/hooks/useRecordActivity";
 import { asArray, formatNumber } from "@/lib/utils";
 import { historyDate } from "@/lib/historyFormat";
@@ -89,10 +92,13 @@ function GenerateAction({ snapshot }: { snapshot: DemandSnapshot }) {
   const pending = latest?.status === "pending";
   const elapsed = useElapsedSeconds(pending, latest?.submittedAt);
   const saved = (latest?.data as DemandGenerateResponse | undefined)?.analysis?.history_run_id;
+  // Which channel the package is for; "Another channel" needs its name before Generate can run.
+  const [channel, setChannel] = useTargetChannelChoice();
+  const channelBlocker = targetChannelBlocker(channel);
 
   const onGenerate = async () => {
     try {
-      await generate.mutateAsync(snapshot.id);
+      await generate.mutateAsync({ id: snapshot.id, target_channel: targetChannelValue(channel) });
       toast.success("Package generated and saved to History.");
     } catch (error) {
       toast.error(formatApiError(error, "Package generation failed."));
@@ -115,7 +121,7 @@ function GenerateAction({ snapshot }: { snapshot: DemandSnapshot }) {
         <Button
           variant="gradient"
           onClick={() => void onGenerate()}
-          disabled={pending}
+          disabled={pending || Boolean(channelBlocker)}
           className="shrink-0"
         >
           {pending ? (
@@ -126,6 +132,16 @@ function GenerateAction({ snapshot }: { snapshot: DemandSnapshot }) {
           {pending ? "Generating…" : "Generate package"}
         </Button>
       </div>
+
+      <TargetChannelPicker
+        compact
+        idPrefix={`demand-${snapshot.id}-channel`}
+        choice={channel}
+        onChange={setChannel}
+        error={channelBlocker ?? undefined}
+        disabled={pending}
+        className="border-t border-border pt-3"
+      />
 
       {latest?.status === "error" ? (
         <ErrorState

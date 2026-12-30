@@ -12,7 +12,7 @@ from win_engine.api import routes
 from win_engine.core.config import Settings
 from win_engine.core.schemas import CreateIdeaRequest, GenerateIdeaRequest, UpdateIdeaRequest
 from win_engine.feedback.history_store import HistoryStore
-from win_engine.feedback.migrations import CURRENT_SCHEMA_VERSION, prepare_database
+from win_engine.feedback.migrations import CURRENT_SCHEMA_VERSION, ClosingConnection, prepare_database
 
 
 class StageG1IdeaStoreTests(unittest.TestCase):
@@ -49,7 +49,7 @@ class StageG1IdeaStoreTests(unittest.TestCase):
         self.assertIn("idx_content_ideas_cohort", indexes)
 
     def test_v3_to_v4_is_backup_first_and_preserves_existing_history(self):
-        with sqlite3.connect(self.path) as connection:
+        with sqlite3.connect(self.path, factory=ClosingConnection) as connection:
             connection.execute("DROP TABLE content_idea_research_snapshots")
             connection.execute("DROP TABLE content_ideas")
             connection.execute("DELETE FROM schema_migrations WHERE version = 4")
@@ -60,7 +60,7 @@ class StageG1IdeaStoreTests(unittest.TestCase):
         result = prepare_database(self.path)
         self.assertEqual((result.old_version, result.new_version), (3, CURRENT_SCHEMA_VERSION))
         self.assertTrue(result.backup_path and Path(result.backup_path).exists())
-        with sqlite3.connect(self.path) as connection:
+        with sqlite3.connect(self.path, factory=ClosingConnection) as connection:
             self.assertEqual(connection.execute("SELECT query FROM analysis_runs").fetchone()[0], "preserve me")
             self.assertEqual(connection.execute("PRAGMA integrity_check").fetchone()[0], "ok")
             self.assertEqual(connection.execute("PRAGMA foreign_key_check").fetchall(), [])

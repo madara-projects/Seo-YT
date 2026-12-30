@@ -11,6 +11,10 @@ import { formatCompact, toFiniteNumber } from "@/lib/format";
 import { partsLabel } from "@/lib/aiShortsFormat";
 import type { AiShortsPlan } from "@/api/aiShortsTypes";
 import type { HistoryRunDetail } from "@/api/historyTypes";
+import type { GenerationQuality, KeywordResearch } from "@/api/types";
+import { AccuracyCheck } from "@/components/common/AccuracyCheck";
+import { UploadChecklist } from "@/components/creator/UploadChecklist";
+import { cleanTags } from "@/lib/packages";
 import {
   Callout,
   LinkCallout,
@@ -211,7 +215,19 @@ export function AiShortsBody({ run, plan, onLink }: { run: HistoryRunDetail; pla
       <div className="min-w-0" data-testid="history-detail-plan">
         <PlanArea plan={plan} />
       </div>
-      {showSaved ? <SavedPackageFields run={run} shorts /> : null}
+      {showSaved ? (
+        <>
+          {/* Without the plan, the saved payload still says what the check found. */}
+          <AccuracyCheck
+            quality={asObject(run.package).generation_quality as GenerationQuality | undefined}
+            trace={asObject(run.package).generation_trace}
+            tags={cleanTags(asObject(run.package).tags)}
+            research={asObject(run.package).keyword_research as KeywordResearch | undefined}
+          />
+          <UploadChecklist items={asObject(run.package).upload_checklist} headingLevel={3} />
+          <SavedPackageFields run={run} shorts />
+        </>
+      ) : null}
       <Performance run={run} onLink={onLink} />
     </div>
   );

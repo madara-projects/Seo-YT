@@ -1,0 +1,142 @@
+{
+ "name": "humans-disappeared",
+ "source": "Live run of 24 Dec 2026 on the running app (scratchpad/seoyt/live1) and the creator's spec.json.",
+ "kind": "what_if",
+ "target_channel": "Therla Bro",
+ "request": {
+  "video_format": "youtube_shorts",
+  "language": "english",
+  "video_language": "english",
+  "region": "global",
+  "title_style": "balanced",
+  "voice_over": "present",
+  "script": "If every human vanished, New York's subway could start flooding on a perfectly sunny day. Look at the tracks. Water seeps in, even when it isn't raining. On a typical day, the pumps pull out about thirteen million gallons. As parts of the power grid fail, and pumps shut down, that water starts to collect. Above ground, traffic lights go dark. Over the years, plants take root in cracks nobody comes back to seal. The city looked like it ran itself. Millions of people were keeping it that way.",
+  "duration_seconds": 38,
+  "visual_requirements": "Line-art cutaway animation",
+  "unique_angle": "New York's subway could flood on a sunny day, because pumps remove about 13 million gallons of water on a typical day",
+  "target_audience": "curious viewers who like what if and how cities work",
+  "viewer_promise": "See the hidden pumps that keep a city's subway dry",
+  "thumbnail_idea": "Sunny street above a flooded station: NO HUMANS. NO PUMPS.",
+  "factual_claims": "New York City Transit pumps about 13 million gallons of water out of the subway on a regular day (MTA, November 2025).",
+  "claim_restrictions": "Say could start flooding. Do not give hours or days until it floods."
+ },
+ "writer_answers": [
+  {
+   "title": "Why New York subway pumps remove thirteen million gallons on a typical day",
+   "variants": [
+    "Why New York subway pumps remove thirteen million gallons on a typical day",
+    "What if every human vanished and New York's subway flooded on a sunny day?",
+    "What happens to the New York subway when the power grid fails and pumps shut down?",
+    "How water seeps into New York subway tracks even when it isn't raining",
+    "What if nobody came back to seal the cracks in New York City?"
+   ],
+   "description": "If every human vanished, New York's subway could flood on a perfectly sunny day as the pumps shut down.\n\nWater seeps into the tracks even when it isn't raining, with thirteen million gallons removed on a typical day.\n\nWhat would happen to the city if millions of people weren't keeping it running?",
+   "tags": [
+    "new york city",
+    "new york subway flooding",
+    "nyc subway water",
+    "power grid failure",
+    "city water pump",
+    "subway flooding"
+   ],
+   "hashtags": [
+    "#newyork",
+    "#subway"
+   ]
+  },
+  {
+   "title": "Why New York subway pumps remove thirteen million gallons on a typical day",
+   "variants": [
+    "Why New York subway pumps remove thirteen million gallons on a typical day",
+    "What if every human vanished and New York's subway flooded on a sunny day?",
+    "What happens to the New York subway when the power grid fails and pumps shut down?",
+    "How water seeps into New York subway tracks even when it isn't raining",
+    "What if nobody came back to seal the cracks in New York City?"
+   ],
+   "description": "If every human vanished, New York's subway could flood on a perfectly sunny day as the pumps shut down.\n\nWater seeps into the tracks even when it isn't raining, with thirteen million gallons removed on a typical day.\n\nWhat would happen to the city if millions of people weren't keeping it running?",
+   "tags": [
+    "new york city",
+    "new york subway flooding",
+    "nyc subway water",
+    "power grid failure",
+    "city water pump",
+    "subway flooding"
+   ],
+   "hashtags": [
+    "#newyork",
+    "#subway"
+   ]
+  }
+ ],
+ "live": {
+  "verdict": "GREEN",
+  "title": "Why New York subway pumps remove thirteen million gallons on a typical day",
+  "title_variants": [
+   "Why New York subway pumps remove thirteen million gallons on a typical day",
+   "What if every human vanished and New York's subway flooded on a sunny day?",
+   "What happens to the New York subway when the power grid fails and pumps shut down?",
+   "How water seeps into New York subway tracks even when it isn't raining",
+   "What if nobody came back to seal the cracks in New York City?"
+  ],
+  "rejected_titles": [],
+  "description": "If every human vanished, New York's subway could flood on a perfectly sunny day as the pumps shut down.\n\nWater seeps into the tracks even when it isn't raining, with thirteen million gallons removed on a typical day.\n\nWhat would happen to the city if millions of people weren't keeping it running?\n\n#newyork #subway #shorts",
+  "tags": [
+   "new york city",
+   "new york subway flooding",
+   "nyc subway water",
+   "power grid failure",
+   "city water pump",
+   "subway flooding",
+   "yt",
+   "shorts"
+  ],
+  "hashtags": [
+   "#newyork",
+   "#subway",
+   "#shorts"
+  ],
+  "thumbnail_texts": [
+   "NO HUMANS. NO PUMPS.",
+   "WHAT IF EVERY HUMAN VANISHED",
+   "NEW YORK SUBWAY",
+   "NEW YORK SUBWAY TRACKS",
+   "WHAT IF NOBODY CAME BACK"
+  ],
+  "accuracy_rejected": []
+ },
+ "as_fact": {
+  "titles": [
+   "Why New York City Subways Could Flood After Dark",
+   "Why New York Subways Flood Only When It Rains",
+   "New York Subway Pumps Remove Ninety Million Gallons",
+   "New York's Subway Floods in 36 Hours Without Humans"
+  ],
+  "description": ""
+ },
+ "owner_final": {
+  "title": "What if humans vanished? NYC's subway could flood on a sunny day 🌊",
+  "other_titles": [
+   "Why NYC Subways Could Flood on a Sunny Day",
+   "What Happens When New York Subways Flood on a Sunny Day?"
+  ],
+  "description": "What if every human vanished? New York's subway could start flooding on a perfectly sunny day.\n\nOn a typical day, pumps take about 13 million gallons of water out of the system. Without power and people, that water stays.\n\nSource: MTA, New York City Transit Key Performance Metrics, November 2025, page 27: https://www.mta.info/document/192116\nThe station shown is an illustration. How fast a station would flood depends on the station.\n\n#shorts #whatif #newyork\n\nVoice made with Pocket TTS by Kyutai, CC BY 4.0 (https://creativecommons.org/licenses/by/4.0/), voice from the VCTK Corpus (University of Edinburgh), CC BY 4.0.",
+  "hashtags": [
+   "#shorts",
+   "#whatif",
+   "#newyork"
+  ],
+  "tags": [
+   "what if humans disappeared",
+   "what if humans vanished",
+   "if humans disappeared",
+   "earth without humans",
+   "life after people",
+   "abandoned new york",
+   "new york subway flooding",
+   "nyc subway flooding",
+   "subway flooding",
+   "yt",
+   "shorts"
+  ]
+ }
+}

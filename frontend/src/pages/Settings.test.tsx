@@ -94,6 +94,10 @@ const CLOUD = {
 
 let channel: Record<string, unknown>;
 let fetchMock: ReturnType<typeof vi.fn>;
+/** `GET /api/settings/description-footer`. */
+let footer: Record<string, unknown>;
+/** What `PUT /api/settings/description-footer` answers for a body. */
+let saveFooter: (body: { footer: string }) => { ok: boolean; status: number; text: () => Promise<string> };
 
 function json(body: unknown) {
   return { ok: true, status: 200, text: async () => JSON.stringify(body) };
@@ -137,9 +141,15 @@ function renderSettings(route = "/settings") {
 
 beforeEach(() => {
   channel = { configured: true, connected: false, channel: null, latest_sync: null, setup_message: null };
+  footer = { footer: "", updated_at: null, max_length: 1500 };
+  saveFooter = ({ footer: text }) => json({ footer: text.trim(), updated_at: text.trim() ? "2026-12-14T07:00:00+00:00" : null, max_length: 1500 });
   fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
     const path = String(url);
     const method = init?.method ?? "GET";
+    if (path === "/api/settings/description-footer" && method === "GET") return json(footer);
+    if (path === "/api/settings/description-footer" && method === "PUT") {
+      return saveFooter(JSON.parse(String(init?.body)) as { footer: string });
+    }
     if (path === "/youtube/channel/status") return json(channel);
     if (path === "/api/settings/status") return json(SETTINGS);
     if (path === "/api/cloud-sync/status") return json(CLOUD);
@@ -187,6 +197,47 @@ describe("SettingsPage", () => {
     // POST, so the server applies its cross-site guard and costly-request budget.
     expect(calls("POST", "/diagnostics")).toBe(1);
     expect(calls("GET", "/diagnostics")).toBe(0);
+  });
+
+  it("shows the review model and its thinking level only when the status endpoint names them", async () => {
+    const withGemini = (gemini: Record<string, unknown>) => async (url: string) => {
+      const path = String(url);
+      if (path === "/api/settings/status") return json({ ...SETTINGS, providers: { ...SETTINGS.providers, gemini } });
+      if (path === "/youtube/channel/status") return json(channel);
+      return json({});
+    };
+    // As `gemini_client.diagnostics()` sends it when no separate review model is set.
+    fetchMock.mockImplementation(withGemini({ ...SETTINGS.providers.gemini, review_model: "gemini-3.5-flash-lite" }));
+    const same = renderSettings();
+    const line = await screen.findByTestId("gemini-review-model");
+    expect(line).toHaveTextContent(/^Review of the final copy: gemini-3\.5-flash-lite \(the same model\)$/);
+    expect(line).not.toHaveTextContent(/thinking/i);
+    same.unmount();
+
+    // As `_gemini_status` (api/routes.py) sends it with a separate review model and a level.
+    fetchMock.mockImplementation(
+      withGemini({ ...SETTINGS.providers.gemini, review_model: "gemini-helium", review_thinking_level: "minimal" }),
+    );
+    const other = renderSettings();
+    expect(await screen.findByTestId("gemini-review-model")).toHaveTextContent(
+      /^Review of the final copy: gemini-helium · thinking level minimal$/,
+    );
+    other.unmount();
+
+    // A level that is null (unset) is not shown as a level.
+    fetchMock.mockImplementation(
+      withGemini({ ...SETTINGS.providers.gemini, review_model: "gemini-helium", review_thinking_level: null }),
+    );
+    const unset = renderSettings();
+    expect(await screen.findByTestId("gemini-review-model")).toHaveTextContent(/^Review of the final copy: gemini-helium$/);
+    expect(screen.queryByTestId("gemini-review-thinking")).not.toBeInTheDocument();
+    unset.unmount();
+
+    // An older server, or Gemini not configured: the line is not invented.
+    fetchMock.mockImplementation(withGemini({ ...SETTINGS.providers.gemini, review_model: null, review_thinking_level: null }));
+    renderSettings();
+    expect(await screen.findByText("gemini-3.5-flash-lite")).toBeInTheDocument();
+    expect(screen.queryByTestId("gemini-review-model")).not.toBeInTheDocument();
   });
 
   it("shows today's YouTube quota per key and channel against the configured limits", async () => {
@@ -476,5 +527,178 @@ describe("SettingsPage", () => {
 
     await user.click(screen.getByRole("radio", { name: "Light" }));
     expect(document.documentElement.classList.contains("dark")).toBe(false);
+  });
+
+  it("shows a refused sign-in as Reconnect needed, with the way to connect again", async () => {
+    channel = {
+      configured: true,
+      connected: true,
+      reconnect_required: true,
+      auth_failed_at: "2026-11-07T04:30:00+00:00",
+      channel: { id: "UCfixture00000000000001", title: "Kind of Lost", connected_at: "2026-10-31T00:00:00Z" },
+      latest_sync: { synced_at: "2026-11-07T00:00:00Z", data: {} },
+      setup_message: null,
+    };
+    renderSettings();
+
+    const panel = (await screen.findByRole("heading", { name: "YouTube channel", level: 2 })).closest(
+      "#settings-channel",
+    ) as HTMLElement;
+    // The chip in the panel's header, then the notice with the way to connect again.
+    expect(await within(panel).findByText("Reconnect needed", { selector: "span" })).toBeInTheDocument();
+    // A stored token Google refused is not a connection, so the chip never says Connected.
+    expect(within(panel).queryByText("Connected", { selector: "span" })).not.toBeInTheDocument();
+    expect(within(panel).getByRole("link", { name: /Reconnect YouTube channel/ })).toHaveAttribute(
+      "href",
+      "/youtube/channel/connect?return_to=%2Fsettings",
+    );
+    expect(within(panel).getByText(/If this happens every week/)).toHaveTextContent(/Testing/);
+    expect(within(panel).getByText(/If this happens every week/)).toHaveTextContent(/In production/);
+    // A refresh would only be refused again.
+    expect(within(panel).queryByRole("button", { name: "Refresh analytics" })).not.toBeInTheDocument();
+  });
+
+  it("takes the reconnect state from the settings status when the channel status hasn't caught up", async () => {
+    channel = {
+      configured: true,
+      connected: true,
+      channel: { id: "UCfixture00000000000001", title: "Kind of Lost", connected_at: "2026-10-31T00:00:00Z" },
+      latest_sync: null,
+      setup_message: null,
+    };
+    fetchMock.mockImplementation(async (url: string) => {
+      const path = String(url);
+      if (path === "/youtube/channel/status") return json(channel);
+      if (path === "/api/settings/status") {
+        return json({
+          ...SETTINGS,
+          youtube_oauth: { configured: true, connected: true, reconnect_required: true, auth_failed_at: null },
+          collector: { ...SETTINGS.collector, state: "reconnect_required", dry_run: false },
+        });
+      }
+      return json({});
+    });
+    renderSettings();
+
+    const channelPanel = (await screen.findByRole("heading", { name: "YouTube channel", level: 2 })).closest(
+      "#settings-channel",
+    ) as HTMLElement;
+    expect(await within(channelPanel).findByText("Reconnect needed", { selector: "span" })).toBeInTheDocument();
+    expect(within(channelPanel).getByRole("link", { name: /Reconnect YouTube channel/ })).toBeInTheDocument();
+    const collector = screen.getByRole("heading", { name: "Snapshot collector", level: 2 }).closest(
+      "#settings-collector",
+    ) as HTMLElement;
+    expect(await within(collector).findByText("Waiting for reconnect")).toBeInTheDocument();
+    expect(within(collector).getByText(/no snapshots are collected until the channel is connected again/)).toBeInTheDocument();
+  });
+});
+
+const CREDIT =
+  'Piano: "Salamander Grand Piano V3" by Alexander Holm, licensed under CC BY 3.0 (https://creativecommons.org/licenses/by/3.0/)';
+
+async function footerField() {
+  return (await screen.findByRole("textbox", { name: "Description footer" })) as HTMLTextAreaElement;
+}
+
+describe("Description footer", () => {
+  it("loads the saved footer, counts it and saves an edit", async () => {
+    footer = { footer: CREDIT, updated_at: "2026-12-14T06:00:00+00:00", max_length: 1500 };
+    const user = userEvent.setup();
+    renderSettings();
+
+    const field = await footerField();
+    await waitFor(() => expect(field.value).toBe(CREDIT));
+    expect(screen.getByText("Added to the end of every description you copy. It isn't part of the accuracy and rules check.")).toBeInTheDocument();
+    expect(screen.getByTestId("footer-count")).toHaveTextContent(`${CREDIT.length} / 1,500 characters`);
+    // Nothing to save until the text changes.
+    const save = screen.getByRole("button", { name: "Save footer" });
+    expect(save).toBeDisabled();
+
+    await user.type(field, "{Enter}Subscribe for more.");
+    expect(screen.getByText("Unsaved changes")).toBeInTheDocument();
+    await user.click(save);
+
+    await waitFor(() => expect(calls("PUT", "/api/settings/description-footer")).toBe(1));
+    const put = fetchMock.mock.calls.find(([url, init]) => String(url) === "/api/settings/description-footer" && init?.method === "PUT");
+    expect(JSON.parse(String(put?.[1]?.body))).toEqual({ footer: `${CREDIT}\nSubscribe for more.` });
+    expect(await screen.findByText("Saved")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Save footer" })).toBeDisabled();
+  });
+
+  it("shows the saved, normalised text after a save", async () => {
+    saveFooter = () => json({ footer: "Music: ‹3 by me", updated_at: "2026-12-14T07:00:00+00:00", max_length: 1500 });
+    const user = userEvent.setup();
+    renderSettings();
+
+    const field = await footerField();
+    await user.type(field, "  Music: <3 by me  ");
+    await user.click(screen.getByRole("button", { name: "Save footer" }));
+
+    // YouTube refuses "<" and ">"; the field shows what the server kept.
+    await waitFor(() => expect(field.value).toBe("Music: ‹3 by me"));
+    expect(screen.getByText("In use")).toBeInTheDocument();
+  });
+
+  it("refuses to save a footer over the limit, counting as the server counts", async () => {
+    footer = { footer: "", updated_at: null, max_length: 10 };
+    const user = userEvent.setup();
+    renderSettings();
+
+    const field = await footerField();
+    expect(screen.getByText("Not set")).toBeInTheDocument();
+    await user.type(field, "Subscribe!");
+    expect(screen.getByTestId("footer-count")).toHaveTextContent("10 / 10 characters");
+    expect(screen.getByRole("button", { name: "Save footer" })).toBeEnabled();
+
+    await user.type(field, "!");
+    expect(screen.getByTestId("footer-count")).toHaveTextContent("11 / 10 characters · 1 over the limit");
+    expect(field).toHaveAttribute("aria-invalid", "true");
+    expect(screen.getByRole("button", { name: "Save footer" })).toBeDisabled();
+    expect(calls("PUT", "/api/settings/description-footer")).toBe(0);
+  });
+
+  it("reports a refused save and keeps the text to fix", async () => {
+    saveFooter = () => ({
+      ok: false,
+      status: 422,
+      text: async () =>
+        JSON.stringify({
+          error: {
+            code: "validation_error",
+            message: "footer: Keep the footer to 1,500 characters or fewer; this one has 1,501.",
+            request_id: "req-footer",
+          },
+        }),
+    });
+    const user = userEvent.setup();
+    renderSettings();
+
+    const field = await footerField();
+    await user.type(field, "Subscribe for more.");
+    await user.click(screen.getByRole("button", { name: "Save footer" }));
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "footer: Keep the footer to 1,500 characters or fewer; this one has 1,501. Request ID: req-footer",
+    );
+    expect(field.value).toBe("Subscribe for more.");
+    expect(screen.getByRole("button", { name: "Save footer" })).toBeEnabled();
+
+    // The message is about the text before the next edit.
+    await user.type(field, "!");
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  });
+
+  it("clears the footer when saved empty", async () => {
+    footer = { footer: CREDIT, updated_at: "2026-12-14T06:00:00+00:00", max_length: 1500 };
+    const user = userEvent.setup();
+    renderSettings();
+
+    const field = await footerField();
+    await waitFor(() => expect(field.value).toBe(CREDIT));
+    await user.clear(field);
+    await user.click(screen.getByRole("button", { name: "Save footer" }));
+
+    await waitFor(() => expect(calls("PUT", "/api/settings/description-footer")).toBe(1));
+    expect(await screen.findByText("Not set")).toBeInTheDocument();
   });
 });

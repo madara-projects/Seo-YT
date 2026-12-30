@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import functools
 import hmac
+import inspect
 import json
 import logging
 import re
@@ -18,14 +19,18 @@ from fastapi import Query
 from fastapi import Request
 from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse, Response
 
-from win_engine.analysis.creator_brief import build_creator_brief
+from win_engine.analysis.channel_package import with_channel_package, with_channel_rules
+from win_engine.analysis.creator_brief import build_creator_brief, channel_fields
+from win_engine.analysis.generation_quality import is_short_content
 from win_engine.analysis.idea_workspace import build_idea_evidence, evidence_to_research, idea_script
 from win_engine.analysis.demand_explorer import analyze_demand, idea_fingerprint
 from win_engine.core.config import get_settings
-from win_engine.core.schemas import MAX_RECORD_ID, AnalyzeRequest, AnalyzeResponse, DeleteHistoryRunsRequest, LinkVideoRequest, RefreshPublishedVideoRequest, UpdatePublishedVideoRequest, ComparableMetadataRequest, RecordExperimentRequest, SelectPackageRequest, CreateIdeaRequest, UpdateIdeaRequest, GenerateIdeaRequest, CreateWatchChannelRequest, CreateWatchVideoRequest, UpdateWatchRequest, DemandResearchRequest, CreateStructuredExperimentRequest, UpdateStructuredExperimentRequest, AssignExperimentVideoRequest, ExperimentMode, ExperimentStatus, AiShortsGenerateRequest
+from win_engine.core.schemas import MAX_RECORD_ID, AnalyzeRequest, AnalyzeUploadResponse, DescriptionFooterRequest, DeleteHistoryRunsRequest, LinkVideoRequest, RefreshPublishedVideoRequest, UpdatePublishedVideoRequest, ComparableMetadataRequest, RecordExperimentRequest, SelectPackageRequest, CreateIdeaRequest, UpdateIdeaRequest, GenerateIdeaRequest, GenerateFromDemandRequest, CreateWatchChannelRequest, CreateWatchVideoRequest, UpdateWatchRequest, DemandResearchRequest, CreateStructuredExperimentRequest, UpdateStructuredExperimentRequest, AssignExperimentVideoRequest, ExperimentMode, ExperimentStatus, AiShortsGenerateRequest
 from win_engine.feedback.ai_shorts_store import AiShortsStore
 from win_engine.feedback.history_store import HistoryStore
 from win_engine.feedback.quota_ledger import quota_status
+from win_engine.analysis.upload_checklist import with_upload_description_checked
+from win_engine.feedback.settings_store import DESCRIPTION_FOOTER_MAX_LENGTH, SettingsStore, read_description_footer, with_upload_description
 from win_engine.ingestion.cache import probe_cache_backend
 from win_engine.feedback.intelligence_store import AlreadyWatched, IntelligenceStore
 from win_engine.feedback.audit_experiment_store import AuditExperimentStore
@@ -35,8 +40,8 @@ from win_engine.core.iso_duration import duration_seconds
 from win_engine.feedback.score_calibration import opportunity_score_calibration
 from win_engine.generation.ai_shorts import QuoteRefused, generate_ai_short
 from win_engine.generation.flow_prompts import MAX_PARTS, cautions, flow_steps
-from win_engine.generation.seo_generator import generate_seo_suggestions
-from win_engine.ingestion.research_service import ResearchService
+from win_engine.generation.seo_generator import generate_seo_suggestions, runs_scope_fields
+from win_engine.ingestion.research_service import ResearchService, upload_timing_for_channel
 from win_engine.ingestion.youtube_client import YouTubeClient
 from win_engine.llm import gemini_client
 from win_engine.integrations.youtube_channel import ChannelConnectError, YouTubeChannelService, YouTubeUnavailable
@@ -60,11 +65,41 @@ _OAUTH_REASON = re.compile(r"[a-z_]{1,40}")
 RecordId = Annotated[int, PathParam(ge=1, le=MAX_RECORD_ID)]
 
 
+try:  # strategy_layer's reading of a saved timing answer; a build without it serves the answer as saved
+    from win_engine.analysis.strategy_layer import stale_timing_view
+except ImportError:  # pragma: no cover - only on a partial install
+    def stale_timing_view(upload_timing):
+        return upload_timing
+
+
+def _with_current_timing(package: object) -> object:
+    """A saved package whose posting-time note is labelled when an older method computed it.
+
+    Twenty-six saved runs still held "Wednesday 10 PM - 12 AM, personalized,
+    MEDIUM" from the method that could name a slot chance explains. Served
+    raw they read as today's advice. ``stale_timing_view`` keeps the saved
+    answer as a record under ``saved_result`` and marks it ``stale``.
+    """
+
+    if not isinstance(package, dict) or not isinstance(package.get("upload_timing"), dict):
+        return package
+    return {**package, "upload_timing": stale_timing_view(package["upload_timing"])}
+
+
 def _gemini_budget(route):
     """One Gemini allowance per request, shared by every call the route makes.
 
     Without it one package could make dozens of provider requests, retries
     and backup-model attempts included, and run for more than ten minutes.
+
+    The allowance is ``gemini_request_max_calls`` (12 by default). Research
+    runs first and stops asking once ``gemini_writer_reserved_calls`` (4) are
+    left, which is what the package stage needs: the writer, the writer's one
+    repair, the one refinement and the one model review of the final copy.
+    A second review (only when the first rejected every title and source-only
+    titles took their place) is made when a call is still left; when none is,
+    the package says its wording was not verified. AI Shorts does not use
+    this wrapper: it holds its planner to 3 calls and its package to 4.
     """
 
     @functools.wraps(route)
@@ -175,6 +210,23 @@ def snapshot_collector_status(request: Request):
     return collector.status()
 
 
+@router.post("/api/snapshot-collector/run")
+def run_snapshot_collector(request: Request):
+    """Run the collector once, now: whatever is due is collected, as in a scheduled run.
+
+    For an outside scheduler. A hosted machine that sleeps between visits is
+    woken at set times and told to collect, instead of trusting a timer that
+    does not run while the machine is paused. It spends YouTube quota, so it
+    needs the admin token; a run already in progress is not started again.
+    """
+    _require_admin(request, get_settings())
+    collector = getattr(request.app.state, "snapshot_collector", None)
+    if collector is None:
+        return {"state": "disabled", "planned": [], "counts": {}}
+    result = collector.run_once()
+    return {"state": result.get("state"), "planned": result.get("planned") or [], "counts": result.get("counts") or {}}
+
+
 @router.get("/api/cloud-sync/status")
 def cloud_sync_status(request: Request):
     service = getattr(request.app.state, "cloud_sync", None)
@@ -250,10 +302,15 @@ def settings_status(request: Request):
                      "name": database_path.name, "schema_version": stats.get("schema_version"),
                      "size_bytes": database_bytes, "counts": stats.get("counts"),
                      "last_backup_at": _latest_backup_time(database_path)},
-        "providers": {"gemini": gemini_client.diagnostics(),
+        "providers": {"gemini": _gemini_status(),
                       "youtube_data_api": {"configured": bool(settings.youtube_api_key_pool), "key_count": len(settings.youtube_api_key_pool)},
                       "local_fallback": {"available": True}, "redis": {"configured": bool(settings.redis_url)}},
+        # "connected" means a token is stored; Google may still refuse it (a
+        # Testing-mode OAuth app's tokens expire after seven days), which
+        # reconnect_required and auth_failed_at report.
         "youtube_oauth": {"configured": youtube.get("configured"), "connected": youtube.get("connected"),
+                          "reconnect_required": youtube.get("reconnect_required"),
+                          "auth_failed_at": youtube.get("auth_failed_at"),
                           "channel_title": (youtube.get("channel") or {}).get("title"),
                           "last_synced_at": (youtube.get("latest_sync") or {}).get("synced_at")},
         "collector": collector.status() if collector else {"state": "disabled", "enabled": False},
@@ -261,6 +318,56 @@ def settings_status(request: Request):
         # Today's YouTube quota use per key slot and the channel; never a key.
         "youtube_quota": quota_status(settings, oauth_connected=youtube.get("connected")),
     }
+
+
+def _gemini_status() -> dict[str, object]:
+    """Gemini's configuration as Settings shows it: the models and the review's thinking level, never a key.
+
+    ``model`` writes the package; ``review_model`` is the model that reviews
+    the final copy (the writer's unless WIN_ENGINE_GEMINI_REVIEW_MODEL names
+    another) and ``review_thinking_level`` the level it is asked to think at
+    (WIN_ENGINE_GEMINI_REVIEW_THINKING_LEVEL; None when unset or when Gemini
+    is not configured).
+    """
+
+    status = dict(gemini_client.diagnostics())
+    level = getattr(gemini_client, "review_thinking_level", None)
+    status.setdefault("review_model", status.get("model"))
+    status["review_thinking_level"] = level() if callable(level) and status.get("configured") else None
+    return status
+
+
+def _footer_body(footer: dict[str, str | None]) -> dict[str, object]:
+    return {"footer": footer["footer"], "updated_at": footer["updated_at"], "max_length": DESCRIPTION_FOOTER_MAX_LENGTH}
+
+
+@router.get("/api/settings/description-footer")
+def get_description_footer():
+    """The channel-wide closing lines (music credit, subscribe line, links) added to every copied description."""
+    return _footer_body(SettingsStore(HistoryStore(get_settings().database_path)).description_footer())
+
+
+@router.put("/api/settings/description-footer")
+def put_description_footer(payload: DescriptionFooterRequest):
+    """Save the footer, already trimmed and made YouTube-safe by the request model; "" clears it."""
+    store = SettingsStore(HistoryStore(get_settings().database_path))
+    return _footer_body(store.set_description_footer(payload.footer))
+
+
+def _upload_ready(package: object, database_path: str) -> object:
+    """The package with its upload-ready description, from the footer as it is now.
+
+    Joined at response time and never stored, so editing the footer changes
+    every package; the quality gate has already checked the generated
+    description alone.
+    """
+    try:
+        footer = read_description_footer(HistoryStore(database_path))
+    except Exception as exc:  # the store itself could not open; the package still goes out
+        logger.warning("The description footer could not be read: %s", type(exc).__name__)
+        footer = None
+    # The checklist's description item is judged on the upload-ready text, footer included.
+    return with_upload_description_checked(with_upload_description(package, footer))
 
 
 @router.get("/youtube/channel/status")
@@ -344,7 +451,29 @@ def disconnect_youtube_channel():
     return {"disconnected": True}
 
 
-@router.post("/analyze", response_model=AnalyzeResponse)
+def _connected_channel(settings) -> dict[str, object] | None:
+    """The connected channel's id and title from the local database, or None.
+
+    Decides whether a package is for the connected channel. A database that
+    cannot say reads as "none connected": the package is then written without
+    any channel's history, never with the wrong channel's.
+    """
+    try:
+        channel = YouTubeChannelService(settings).status().get("channel")
+    except Exception as exc:
+        logger.warning("The connected channel could not be read: %s", type(exc).__name__)
+        return None
+    if not isinstance(channel, dict) or not (channel.get("id") or channel.get("title")):
+        return None
+    return {"id": channel.get("id"), "title": channel.get("title")}
+
+
+def _request_channel(settings, target_channel: str) -> dict[str, str]:
+    """The brief's channel fields for a request: which channel, and whether it is the connected one."""
+    return channel_fields(target_channel, _connected_channel(settings))
+
+
+@router.post("/analyze", response_model=AnalyzeUploadResponse)
 @_gemini_budget
 def analyze_script(payload: AnalyzeRequest):
     settings = get_settings()
@@ -352,6 +481,7 @@ def analyze_script(payload: AnalyzeRequest):
     # language itself: as "auto" the brief lost its search words ("tamil") and
     # research its language bias.
     language = payload.video_language if payload.language.strip().lower() == "auto" else payload.language
+    channel = _request_channel(settings, payload.target_channel)
     creator_brief = build_creator_brief(
         script=payload.script,
         target_audience=payload.target_audience,
@@ -371,7 +501,12 @@ def analyze_script(payload: AnalyzeRequest):
         factual_claims=payload.factual_claims,
         claim_restrictions=payload.claim_restrictions,
         creator_intent=payload.creator_intent,
-        content_constraints=payload.content_constraints,
+        # The channel's own title rules (analysis.channel_profiles) go to the
+        # writer with the creator's constraints, so the candidates suit the channel.
+        content_constraints=with_channel_rules(payload.content_constraints, channel),
+        # Research reads the scope from the brief (upload timing), the writer
+        # stage reads it for learning examples and titles, and History keeps it.
+        channel=channel,
     )
     research = ResearchService(settings)
     research_data = research.gather(
@@ -388,7 +523,9 @@ def analyze_script(payload: AnalyzeRequest):
         "audience_type": payload.audience_type,
         "creator_brief": creator_brief,
     }
-    return generate_seo_suggestions(payload.script, research_data, context=context)
+    package = _upload_ready(generate_seo_suggestions(payload.script, research_data, context=context), settings.database_path)
+    # Last step: the same package shaped for the channel it is for. Never stored.
+    return with_channel_package(package, payload=payload, channel=channel, settings=settings)
 
 
 def _require_admin(request: Request, settings) -> None:
@@ -409,9 +546,12 @@ def _require_admin(request: Request, settings) -> None:
 def get_history_summary():
     settings = get_settings()
     store = HistoryStore(settings.database_path)
+    # Both blocks average or list every package saved in this tool, whichever
+    # channel it was for; each says so, as the same blocks on a package do.
+    scope = runs_scope_fields()
     return {
-        "learning": store.learning_summary(),
-        "scorecard": store.internal_scorecard(),
+        "learning": {**store.learning_summary(), **scope},
+        "scorecard": {**store.internal_scorecard(), **scope},
         "owned_performance": store.owned_performance_summary(),
         "status": store.system_status(),
     }
@@ -437,6 +577,15 @@ def get_history_run(run_id: RecordId):
     if not run:
         raise HTTPException(status_code=404, detail="Saved package not found.")
     run["linked_video_report"] = store.linked_package_report(run_id, run=run)
+    # After the report, which compares the saved package as it was generated.
+    # A posting-time note saved under the older method is labelled, never served as current.
+    run["package"] = _with_current_timing(_upload_ready(run.get("package"), store.database_path))
+    selection = run.get("selected_package")
+    if isinstance(selection, dict) and isinstance(selection.get("package"), dict):
+        run["selected_package"] = {
+            **selection,
+            "package": _with_current_timing(_upload_ready(selection["package"], store.database_path)),
+        }
     return run
 
 
@@ -484,7 +633,7 @@ def get_idea(idea_id: RecordId):
     idea = HistoryStore(get_settings().database_path).content_idea(idea_id)
     if not idea:
         raise HTTPException(status_code=404, detail="Idea not found.")
-    return {"idea": idea}
+    return {"idea": _idea_with_current_timing(idea)}
 
 
 @router.patch("/api/ideas/{idea_id}")
@@ -524,7 +673,8 @@ def generate_idea_package(idea_id: RecordId, payload: GenerateIdeaRequest):
     if idea.get("status") in {"archived", "published"}:
         raise HTTPException(status_code=409, detail="Restore or duplicate this completed idea before generating another package.")
     script = idea_script(idea, payload.script)
-    creator_brief = _idea_creator_brief(idea, script)
+    channel = _request_channel(settings, payload.target_channel)
+    creator_brief = _idea_creator_brief(idea, script, channel=channel)
     latest = idea.get("latest_research") if isinstance(idea.get("latest_research"), dict) else None
     if latest and isinstance(latest.get("evidence"), dict):
         research_data = evidence_to_research(latest["evidence"])
@@ -534,6 +684,19 @@ def generate_idea_package(idea_id: RecordId, payload: GenerateIdeaRequest):
         latest = refreshed.get("latest_research") if isinstance(refreshed.get("latest_research"), dict) else None
         research_data = evidence_to_research((latest or {}).get("evidence") or {})
     research_data["history_store"] = store
+    # The snapshot's own posting-time note is never reused. It was computed
+    # when the idea was researched (possibly under an older method, on a
+    # shorter history, and without knowing the channel), so it is worked out
+    # again for this package: from the connected channel's history when the
+    # package is for that channel, from none when it is for another.
+    research_data["upload_timing"] = upload_timing_for_channel(
+        research_data.get("youtube_results") or [],
+        region=str(idea.get("region") or "global"),
+        creator_brief=creator_brief,
+        short_form=is_short_content(script, creator_brief),
+        timezone_name=settings.creator_timezone,
+        history=None if channel["channel_scope"] == "other" else store,
+    )
     context = {
         "language": idea.get("language") or "english",
         "video_language": idea.get("language") or "english",
@@ -546,10 +709,21 @@ def generate_idea_package(idea_id: RecordId, payload: GenerateIdeaRequest):
     if not isinstance(run_id, int):
         raise HTTPException(status_code=500, detail="The generated package was not saved to History.")
     linked = store.attach_content_idea_analysis(idea_id, run_id)
-    return {"status": "package_generated", "idea": linked, "analysis": analysis}
+    return {"status": "package_generated", "idea": linked, "analysis": _upload_ready(analysis, settings.database_path)}
 
 
-def _idea_creator_brief(idea: dict[str, object], script: str) -> dict[str, object]:
+def _idea_with_current_timing(idea: dict[str, object]) -> dict[str, object]:
+    """An idea whose saved research shows its posting-time note as it may be shown today (see _with_current_timing)."""
+
+    latest = idea.get("latest_research")
+    if not isinstance(latest, dict) or not isinstance(latest.get("evidence"), dict):
+        return idea
+    return {**idea, "latest_research": {**latest, "evidence": _with_current_timing(latest["evidence"])}}
+
+
+def _idea_creator_brief(
+    idea: dict[str, object], script: str, *, channel: dict[str, str] | None = None,
+) -> dict[str, object]:
     return build_creator_brief(
         script=script,
         target_audience=str(idea.get("audience_angle") or ""),
@@ -562,6 +736,7 @@ def _idea_creator_brief(idea: dict[str, object], script: str) -> dict[str, objec
         on_screen_text=str(idea.get("on_screen_text") or ""),
         visual_requirements=str(idea.get("visual_or_background") or ""),
         creator_intent=str(idea.get("emotion_or_intent") or ""),
+        channel=channel,
     )
 
 
@@ -687,9 +862,9 @@ def analyze_watch_video_outlier(item_id:RecordId):
 
 # --- Phase 7 G5: honest topic-demand explorer ---
 
-def _topic_brief(topic:str,values:dict[str,object])->dict[str,object]:
-    """A creator brief for a bare demand topic: its format, language, region and audience only."""
-    return build_creator_brief(script=topic,video_format=str(values.get('format') or ''),language=str(values.get('language') or 'english'),region=str(values.get('region') or 'global'),target_audience=str(values.get('audience_context') or ''))
+def _topic_brief(topic:str,values:dict[str,object],*,channel:dict[str,str]|None=None)->dict[str,object]:
+    """A creator brief for a bare demand topic: its format, language, region and audience, and the channel when one is stated."""
+    return build_creator_brief(script=topic,video_format=str(values.get('format') or ''),language=str(values.get('language') or 'english'),region=str(values.get('region') or 'global'),target_audience=str(values.get('audience_context') or ''),channel=channel)
 
 def _run_demand(values:dict[str,object],idea:dict[str,object]|None=None):
     settings=get_settings(); history=HistoryStore(settings.database_path); intelligence=IntelligenceStore(history)
@@ -729,18 +904,20 @@ def create_idea_demand_research(idea_id:RecordId):
 
 @router.post("/api/demand/research/{research_id}/generate")
 @_gemini_budget
-def generate_from_demand(research_id:RecordId):
+def generate_from_demand(research_id:RecordId,payload:GenerateFromDemandRequest|None=None):
+    # The body is optional: without one the package is for the connected channel, as before.
+    target_channel=payload.target_channel if payload else ""
     settings=get_settings(); history=HistoryStore(settings.database_path); intelligence=IntelligenceStore(history); item=intelligence.demand(research_id)
     if not item:raise HTTPException(status_code=404,detail="Demand research snapshot not found.")
     if item.get('idea_id'):
         idea=history.content_idea(int(item['idea_id']))
         if not idea:raise HTTPException(status_code=409,detail="The related idea is unavailable.")
-        generated=generate_idea_package(int(item['idea_id']),GenerateIdeaRequest())
+        generated=generate_idea_package(int(item['idea_id']),GenerateIdeaRequest(target_channel=target_channel))
         return {"status":"package_generated","analysis":generated["analysis"],"idea":generated["idea"],"demand_research_id":research_id}
     evidence=item.get('evidence') or {}; research={"youtube_results":evidence.get('public_results') or [],"top_opportunities":[],"keyword_signals":[],"entity_signals":[],"upload_timing":{},"thumbnail_intelligence":{},"research_queries":[],"research_decision":{},"research_warnings":[],"cache_policy":"demand-research-snapshot","history_store":history}
-    brief=_topic_brief(item['topic'],item)
+    brief=_topic_brief(item['topic'],item,channel=_request_channel(settings,target_channel))
     analysis=generate_seo_suggestions(item['topic'],research,context={"language":item.get('language') or 'english',"video_language":item.get('language') or 'english',"region":item.get('region') or 'global',"audience_type":'general',"creator_brief":brief})
-    return {"status":"package_generated","analysis":analysis,"demand_research_id":research_id}
+    return {"status":"package_generated","analysis":_upload_ready(analysis,get_settings().database_path),"demand_research_id":research_id}
 
 
 @router.post("/api/reset-database")
@@ -892,8 +1069,9 @@ def generate_ai_short_plan(payload: AiShortsGenerateRequest):
     """From a quote alone: Flow prompts per eight-second part and a lean Shorts package, saved to History.
 
     No YouTube Data API call is made; the package's tags are checked against free
-    YouTube search suggestions. Gemini is held to six calls, three for the planner
-    and three for the package, by the service's own per-stage budgets;
+    YouTube search suggestions. Gemini is held to seven calls, three for the planner
+    and four for the package (the fourth is the model review of the final copy),
+    by the service's own per-stage budgets;
     the shared `_gemini_budget` wrapper is deliberately not applied here, since
     a nested budget would replace those caps with the general allowance. The
     path ends in "/generate", so the stricter rate limit for quota-spending
@@ -901,8 +1079,14 @@ def generate_ai_short_plan(payload: AiShortsGenerateRequest):
     """
     settings = get_settings()
     store = HistoryStore(settings.database_path)
+    # Which channel the Short is for, handed over once the generator takes it
+    # (``channel``: the brief's channel fields). Asked of the function itself,
+    # so a build without the keyword is still called the way it expects.
+    channel_options: dict[str, object] = {}
+    if "channel" in inspect.signature(generate_ai_short).parameters:
+        channel_options["channel"] = _request_channel(settings, payload.target_channel)
     try:
-        return generate_ai_short(
+        plan = generate_ai_short(
             store,
             quote=payload.quote,
             language=payload.language,
@@ -910,10 +1094,12 @@ def generate_ai_short_plan(payload: AiShortsGenerateRequest):
             mood_hint=payload.mood_hint,
             region=payload.region,
             deadline_seconds=settings.gemini_request_deadline_seconds,
+            **channel_options,
         )
     except QuoteRefused as exc:
         # Only the planner's verdict on the quote; any other error is the server's.
         raise HTTPException(status_code=422, detail=str(exc)) from exc
+    return {**plan, "package": _upload_ready(plan.get("package"), settings.database_path)}
 
 
 @router.get("/api/ai-shorts/plans")
@@ -923,7 +1109,8 @@ def list_ai_short_plans(limit: int = Query(default=20, ge=1, le=100)):
 
 @router.get("/api/ai-shorts/plans/{plan_id}")
 def get_ai_short_plan(plan_id: RecordId):
-    plan = AiShortsStore(HistoryStore(get_settings().database_path)).plan(plan_id)
+    store = HistoryStore(get_settings().database_path)
+    plan = AiShortsStore(store).plan(plan_id)
     if not plan:
         raise HTTPException(status_code=404, detail="AI Shorts plan not found.")
     # The Flow steps and cautions are help about Flow and YouTube, not part of
@@ -933,6 +1120,7 @@ def get_ai_short_plan(plan_id: RecordId):
     if isinstance(parts, int) and not isinstance(parts, bool) and 1 <= parts <= MAX_PARTS:
         plan["flow_steps"] = flow_steps(parts)
         plan["cautions"] = cautions(parts)
+    plan["package"] = _with_current_timing(_upload_ready(plan.get("package"), store.database_path))
     return plan
 
 

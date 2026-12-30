@@ -15,7 +15,10 @@ import {
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { CopyButton } from "@/components/common/CopyButton";
+import { DescriptionFallbackNote } from "@/components/common/DescriptionFallbackNote";
 import { EvidenceChip, type EvidenceTone } from "@/components/common/EvidenceChip";
+import { FailedGateChip } from "@/components/common/FailedGateChip";
+import { gateVerdict } from "@/lib/gate";
 import { IconBadge } from "@/components/common/IconBadge";
 import { Stat } from "@/components/common/Panel";
 import { UnavailableNote } from "@/components/common/States";
@@ -26,6 +29,10 @@ import { historyDate } from "@/lib/historyFormat";
 import { windowLabel } from "@/lib/auditFormat";
 import { youtubeWatchUrl } from "@/lib/channelFormat";
 import { cleanHashtags, cleanTags, hashtagsText, tagsText } from "@/lib/packages";
+import { uploadDescriptionOf } from "@/lib/descriptionFooter";
+import { ChannelFooter } from "@/components/creator/ChannelFooter";
+import { TagChips, TagLengthBadge } from "@/components/common/TagChips";
+import type { GenerationQuality, KeywordResearch } from "@/api/types";
 import { diagnosisBasis, uploadedMetadataView } from "@/lib/linkedVideoFormat";
 import type { HistoryRunDetail, LinkedVideoReport, PackageSelection } from "@/api/historyTypes";
 import type { LinkedTrafficEvidence } from "@/api/learningTypes";
@@ -358,14 +365,16 @@ export function PublishedVideo({ report, packageTitle }: { report: LinkedVideoRe
 /**
  * The saved upload package: description, tags, hashtags, title variants and
  * the text it was written from. A Short has no chapters, and its source is
- * the quote.
+ * the quote. The description is copied with today's channel footer, which
+ * the server adds when the package is read.
  */
 export function SavedPackageFields({ run, shorts = false }: { run: HistoryRunDetail; shorts?: boolean }) {
   const pkg = asObject(run.package);
   // Cleaned once, so the tags on screen are exactly the tags that get pasted.
   const tags = cleanTags(pkg.tags);
   const hashtags = cleanHashtags(pkg.hashtags);
-  const description = String(pkg.description ?? "");
+  const upload = uploadDescriptionOf(pkg);
+  const description = upload.description;
   const variants = asArray<unknown>(pkg.title_variants)
     .map((item) => (typeof item === "string" ? item : String(asObject(item).title ?? "")))
     .filter(Boolean);
@@ -378,6 +387,8 @@ export function SavedPackageFields({ run, shorts = false }: { run: HistoryRunDet
     })
     .filter(Boolean);
   const source = String(asObject(pkg.creator_brief).content ?? run.query ?? "");
+  const quality = pkg.generation_quality as GenerationQuality | undefined;
+  const failedGate = gateVerdict(quality) === "RED";
 
   const titleVariants = (
     <Section icon={Type} title="Title variants">
@@ -400,15 +411,29 @@ export function SavedPackageFields({ run, shorts = false }: { run: HistoryRunDet
 
   return (
     <div className="space-y-6">
+      {failedGate ? (
+        // The field-by-field copy buttons below stay; a failed package is marked above them.
+        <p
+          className="flex flex-wrap items-center gap-2 text-xs leading-relaxed text-muted-foreground"
+          data-testid="saved-package-failed"
+        >
+          <FailedGateChip quality={quality} />
+          Not upload-ready: fix the notes from the check before copying these fields into YouTube Studio.
+        </p>
+      ) : null}
       <Section
         icon={FileText}
         title="Description"
-        action={description ? <CopyButton value={description} label="Copy" size="xs" /> : null}
+        action={description ? <CopyButton value={upload.uploadDescription} label="Copy" size="xs" /> : null}
       >
         {description ? (
-          <p className="whitespace-pre-wrap break-words rounded-xl border border-border bg-elevated p-4 text-[0.8125rem] leading-relaxed text-muted-foreground">
-            {description}
-          </p>
+          <>
+            <p className="whitespace-pre-wrap break-words rounded-xl border border-border bg-elevated p-4 text-[0.8125rem] leading-relaxed text-muted-foreground">
+              {description}
+            </p>
+            <DescriptionFallbackNote trace={pkg.generation_trace} />
+            <ChannelFooter upload={upload} />
+          </>
         ) : (
           <UnavailableNote>{NOT_STORED}</UnavailableNote>
         )}
@@ -418,9 +443,16 @@ export function SavedPackageFields({ run, shorts = false }: { run: HistoryRunDet
         <Section
           icon={Tag}
           title="Tags"
-          action={tags.length ? <CopyButton value={tagsText(tags)} label="Copy" size="xs" /> : null}
+          action={
+            tags.length ? (
+              <span className="flex flex-wrap items-center gap-2">
+                <TagLengthBadge tags={tags} />
+                <CopyButton value={tagsText(tags)} label="Copy" size="xs" />
+              </span>
+            ) : null
+          }
         >
-          <TagList items={tags} />
+          <TagChips tags={tags} research={pkg.keyword_research as KeywordResearch | undefined} emptyLabel={NOT_STORED} />
         </Section>
         <Section
           icon={Hash}
