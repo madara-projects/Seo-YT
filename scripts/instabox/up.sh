@@ -47,6 +47,14 @@ case "$(setting WIN_ENGINE_CLOUD_SYNC_ENABLED)" in
     true | True | TRUE | 1 | yes) fail "WIN_ENGINE_CLOUD_SYNC_ENABLED is on. There is no cloud database for it here; set it to false." ;;
 esac
 
+case "$(setting WIN_ENGINE_SEARCH_SUGGEST_ENABLED)" in
+    false | False | FALSE | 0 | no) ;;
+    *)
+        echo "Note: WIN_ENGINE_SEARCH_SUGGEST_ENABLED is not false. The suggestion lookup is not a documented API;"
+        echo "      docs/DEPLOY_INSTABOX.md explains why it is better turned off on this machine."
+        ;;
+esac
+
 # .env holds keys: only this user may read it.
 chmod 600 .env
 

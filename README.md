@@ -381,7 +381,7 @@ Do not use `docker compose down -v` unless you intentionally want to remove name
 
 ### Run on a hosted machine (instabox.sh)
 
-[docs/DEPLOY_INSTABOX.md](docs/DEPLOY_INSTABOX.md) puts the app on one free instabox.sh machine, so it can be opened from a phone and the collector runs while the laptop is off. The machine sleeps when idle: a visit wakes it, and the scheduled workflow `.github/workflows/instabox-collect.yml` wakes it at set times and calls `POST /api/snapshot-collector/run`. `compose.instabox.yaml` holds the two overrides for that machine (the published port and the data folder on its persistent disk), and `scripts/instabox/up.sh` starts it. The app has no login, so the port is published as private (token-gated) and never as public. This setup has not been run on a real instabox machine yet; the guide lists what to confirm on the first day.
+[docs/DEPLOY_INSTABOX.md](docs/DEPLOY_INSTABOX.md) puts the app on one free instabox.sh machine, so it can be opened from a phone and the collector runs while the laptop is off. The machine sleeps when idle: a visit wakes it, and the optional scheduled workflow `.github/workflows/instabox-collect.yml` wakes it twice a day and calls `POST /api/snapshot-collector/run`. The guide has a section on what instabox's Terms mean for this setup; read it before switching the workflow on. `compose.instabox.yaml` holds the two overrides for that machine (the published port and the data folder on its persistent disk), and `scripts/instabox/up.sh` starts it. The app has no login, so the port is published as private (token-gated) and never as public. This setup has not been run on a real instabox machine yet; the guide lists what to confirm on the first day.
 
 ## Run directly with Python
 

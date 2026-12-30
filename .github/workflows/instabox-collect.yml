@@ -1,6 +1,11 @@
-# Wakes the app's instabox.sh machine at set times and tells the app to collect
+# Wakes the app's instabox.sh machine twice a day and tells the app to collect
 # the linked videos' due snapshots. A free instabox machine pauses after 30
 # idle minutes, and the app's own timer does not run while it is paused.
+#
+# Each run is there to do the collector's work. It must not become a way to
+# keep the machine awake: instabox's Terms forbid artificial activity for that
+# on the free plan. Ask instabox's support whether this job is allowed before
+# switching it on, and keep the runs few.
 #
 # Off until the repository variable INSTABOX_COLLECT_ENABLED is "true".
 # Setup, the five secrets and how to change the times: docs/DEPLOY_INSTABOX.md.
@@ -8,9 +13,9 @@ name: Wake the hosted app and collect
 
 on:
   schedule:
-    # UTC. 00:15, 06:15, 12:15 and 18:15 UTC are 05:45, 11:45, 17:45 and 23:45
-    # India time. GitHub may start a scheduled run some minutes late.
-    - cron: "15 0,6,12,18 * * *"
+    # UTC. 06:15 and 18:15 UTC are 11:45 and 23:45 India time. GitHub may
+    # start a scheduled run some minutes late.
+    - cron: "15 6,18 * * *"
   workflow_dispatch:
 
 permissions: {}
