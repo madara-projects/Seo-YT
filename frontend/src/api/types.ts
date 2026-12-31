@@ -633,7 +633,12 @@ export interface ChannelPackage {
   hashtags?: string[];
   /** What was changed while arranging the description: a shortened body, a hashtag left out. */
   description_notes?: string[];
-  /** Topic tags, then, for a Short only, the fixed tags "yt" and "shorts" last. */
+  /**
+   * The sentences of the written description that were left out, because they
+   * tell the ending or name something the creator asked to keep back.
+   */
+  description_left_out?: string[];
+  /** Topic tags, then the channel's fixed tags last (a Short: "yt" and "shorts"). */
   tags?: string[];
   /** The tags the tool added to fill the list, each with the search or standing list it came from. */
   tags_added?: { tag: string; seed: string }[];

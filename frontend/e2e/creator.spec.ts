@@ -45,6 +45,7 @@ const CHANNEL_PACKAGE = {
     "Your own hashtags come right after #shorts.",
     "Left out a made-up hashtag: #sadquotesforyou.",
   ],
+  description_left_out: ["His mother had been calling all night."],
   timing_ideas: {
     timezone: "Asia/Kolkata",
     uploads_per_day: 2,
@@ -66,6 +67,7 @@ const CHANNEL_FIELDS = [
   { label: "Your own title ideas", field: "title_ideas", typed: "The night you left\nNobody asked", sent: "The night you left\nNobody asked" },
   { label: "Your own tags", field: "tag_ideas", typed: "sad quotes, letting go", sent: "sad quotes, letting go" },
   { label: "Who is this video for?", field: "description_line", typed: "For anyone who stayed too long #healing", sent: "For anyone who stayed too long #healing" },
+  { label: "Keep back (do not name)", field: "keep_back", typed: "his mother, Kabir, the call", sent: "his mother, Kabir, the call" },
   { label: "Uploads per day", field: "uploads_per_day", typed: "2", sent: 2 },
   { label: "Facts for the description", field: "description_facts", typed: "Most people never say goodbye out loud.", sent: "Most people never say goodbye out loud." },
   { label: "Sources", field: "sources", typed: "A study of 2,000 adults, 2024", sent: "A study of 2,000 adults, 2024" },
@@ -181,7 +183,7 @@ test.describe("Creator", () => {
     for (const { label, typed } of CHANNEL_FIELDS) {
       await page.getByLabel(label, { exact: true }).fill(typed);
     }
-    await expect(group).toContainText("7 filled");
+    await expect(group).toContainText("8 filled");
     await expect(page.getByText("Hashtags written at the end of it are used as your own hashtags in the description.")).toBeVisible();
     await page.getByRole("button", { name: "Generate package" }).click();
 
@@ -204,6 +206,15 @@ test.describe("Creator", () => {
     await expect(card.getByTestId("channel-description")).toContainText("For anyone who stayed too long.");
     const descriptionNotes = card.getByTestId("channel-description-notes");
     for (const note of CHANNEL_PACKAGE.description_notes) await expect(descriptionNotes).toContainText(note);
+    // The sentence that was left out is listed in a closed disclosure, and is not in the text that is pasted.
+    const leftOut = card.getByTestId("channel-description-left-out");
+    await expect(leftOut.locator("summary")).toHaveText("Left out of the description (1)");
+    await expect(leftOut).toHaveJSProperty("open", false);
+    await leftOut.locator("summary").click();
+    await expect(leftOut.getByRole("listitem")).toHaveText(CHANNEL_PACKAGE.description_left_out);
+    for (const sentence of CHANNEL_PACKAGE.description_left_out) {
+      await expect(card.getByTestId("channel-description")).not.toContainText(sentence);
+    }
     await expect(card.getByTestId("channel-tags")).toHaveText("sad quotes, letting go, moving on quotes, yt, shorts");
     await expect(card.getByTestId("channel-tag-notes")).toContainText("Your own 2 tags come first.");
     const plan = card.getByRole("region", { name: "Posting-time plan" });

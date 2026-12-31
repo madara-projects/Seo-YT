@@ -6,7 +6,7 @@ import { MemoryRouter, useLocation } from "react-router-dom";
 import CreatorPage from "./Creator";
 import { mutationKeys } from "@/hooks/queryKeys";
 import { resetSaveQueues } from "@/lib/saveQueue";
-import { creatorFormDefaults, type CreatorFormValues } from "@/schemas/creator";
+import { creatorFormDefaults, creatorFormSchema, type CreatorFormValues } from "@/schemas/creator";
 import type { AnalyzeResponse } from "@/api/types";
 import { GATE_GREEN, UPLOAD_CHECKLIST } from "@/test/fixtures/gate";
 
@@ -349,7 +349,48 @@ describe("Creator setup", () => {
     await waitFor(() => expect(analyzeBodies()).toHaveLength(1));
     const body = analyzeBodies()[0]!;
     expect(body).toMatchObject({ title_ideas: "The night you left\nNobody asked", tag_ideas: "sad quotes, letting go", uploads_per_day: 2 });
-    for (const field of ["description_line", "description_facts", "sources", "credits"]) expect(body).not.toHaveProperty(field);
+    for (const field of ["description_line", "keep_back", "description_facts", "sources", "credits"]) expect(body).not.toHaveProperty(field);
+  });
+
+  it("offers a keep-back field after the who-is-this-for line, and sends what is typed in it", async () => {
+    const user = userEvent.setup();
+    renderWith(newClient(), "/creator");
+
+    const trigger = await screen.findByRole("button", { name: /For your channel package \(optional\)/ });
+    await user.click(trigger);
+    const keepBack = screen.getByLabelText("Keep back (do not name)");
+    expect(keepBack.tagName).toBe("INPUT");
+    expect(keepBack).toHaveAttribute("placeholder", "his mother, Kabir, the call");
+    expect(keepBack).toHaveAccessibleDescription(
+      "People or things the title, description, tags and hashtags must not name, separated by commas. Sentences of the written description that name them are left out; your own lines are not changed.",
+    );
+    // Right after the line for the description, before the posting plan's number.
+    const line = screen.getByLabelText("Who is this video for?");
+    const perDay = screen.getByLabelText("Uploads per day");
+    expect(line.compareDocumentPosition(keepBack) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(keepBack.compareDocumentPosition(perDay) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+
+    await user.type(keepBack, "his mother, Kabir, the call");
+    expect(within(trigger).getByText("1 filled")).toBeInTheDocument();
+    await user.type(screen.getByLabelText("Script"), "Silence says everything.");
+    await user.click(screen.getByRole("button", { name: "Generate package" }));
+
+    await waitFor(() => expect(analyzeBodies()).toHaveLength(1));
+    expect(analyzeBodies()[0]).toMatchObject({ keep_back: "his mother, Kabir, the call" });
+  });
+
+  it("limits the keep-back field to the backend's 300 characters", async () => {
+    const user = userEvent.setup();
+    renderWith(newClient(), "/creator");
+
+    await user.click(await screen.findByRole("button", { name: /For your channel package \(optional\)/ }));
+    // The input stops at 300, as the who-is-this-for line does, and the schema refuses more.
+    expect(screen.getByLabelText("Keep back (do not name)")).toHaveAttribute("maxlength", "300");
+    const values = { ...creatorFormDefaults, script: "Silence says everything." };
+    expect(creatorFormSchema.safeParse({ ...values, keep_back: "x".repeat(300) }).success).toBe(true);
+    const tooLong = creatorFormSchema.safeParse({ ...values, keep_back: "x".repeat(301) });
+    expect(tooLong.success).toBe(false);
+    expect(tooLong.error?.issues).toMatchObject([{ path: ["keep_back"], message: "Limited to 300 characters." }]);
   });
 
   it("says which channels the channel package fields are used for, and what hashtags in the line do", async () => {
@@ -395,10 +436,11 @@ describe("Creator setup", () => {
 
   it("shows the channel package fields of the last run again when editing", async () => {
     const user = userEvent.setup();
-    renderWith(await clientWithResult(RESULT, { ...SUBMITTED, credits: "Music: Pixabay" }), "/creator?edit=1");
+    renderWith(await clientWithResult(RESULT, { ...SUBMITTED, credits: "Music: Pixabay", keep_back: "his mother, Kabir" }), "/creator?edit=1");
 
     await user.click(await screen.findByRole("button", { name: /For your channel package \(optional\)/ }));
     expect(screen.getByLabelText("Your own tags")).toHaveValue("");
+    expect(screen.getByLabelText("Keep back (do not name)")).toHaveValue("his mother, Kabir");
     expect(screen.getByLabelText("Credits for this video")).toHaveValue("Music: Pixabay");
   });
 
@@ -792,6 +834,7 @@ describe("Creator results: the package shaped for the channel", () => {
         moved_down: [{ title: long, reason: "longer than 50 characters" }],
         description: "Some people leave quietly.\n\n#shorts #quotes",
         description_notes: ["The body was shortened to keep the description within 4,900 characters."],
+        description_left_out: ["His mother had been calling all night."],
       },
     });
 
@@ -799,6 +842,9 @@ describe("Creator results: the package shaped for the channel", () => {
     expect(within(card).getByTestId("channel-description-notes")).toHaveTextContent(
       "The body was shortened to keep the description within 4,900 characters.",
     );
+    const leftOut = within(card).getByTestId("channel-description-left-out");
+    expect(leftOut).toHaveTextContent("Left out of the description (1)");
+    expect(leftOut).toHaveTextContent("His mother had been calling all night.");
     expect(within(within(card).getByTestId("channel-titles")).getAllByRole("listitem")).toHaveLength(1);
     expect(within(card).getAllByRole("button", { name: `Copy title: ${long}` })).toHaveLength(1);
   });

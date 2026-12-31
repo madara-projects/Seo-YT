@@ -12,7 +12,10 @@ import re
 import unicodedata
 from collections.abc import Sequence
 
+from win_engine.analysis.keep_back import named_term, parse_terms
+
 SPOILER_REASON = "gives the closing line away"
+KEPT_BACK_REASON = "names what you asked to keep back"
 # Where a title came from, in the order they are ranked.
 YOUR_IDEA = "your idea"
 FIRST_LINE = "the film's first line"
@@ -449,6 +452,7 @@ def style_titles(
     script: str = "",
     own_ideas: Sequence[str] = (),
     context: str = "",
+    keep_back: Sequence[str] = (),
 ) -> dict:
     """Rank and shape already-approved titles for one channel. Never changes what a title says.
 
@@ -458,6 +462,12 @@ def style_titles(
     list. ``context`` is only read to choose an emoji, and like the script and
     the words on screen it is not read at all when the emoji rule says
     ``"read": "title"``.
+
+    ``keep_back`` are people or things the creator asked not to be named
+    (see ``analysis.keep_back``). A title that names one is put last, like a
+    title that gives the closing line away, with its own reason. This is the
+    only way a title is checked for telling a story's turn: the app cannot
+    know what the turn is unless it is told.
 
     Returns ``title`` (the best), ``titles`` (all, shaped, best first),
     ``origins`` (where each title came from, in the same order), ``moved_down``
@@ -485,6 +495,7 @@ def style_titles(
     if rules.get("own_words"):
         candidates.append((_sentence_case(on_screen_text, script), ON_SCREEN))
 
+    kept_terms = parse_terms([keep_back] if isinstance(keep_back, str) else list(keep_back or ()))
     rows: list[dict] = []
     seen: set[str] = set()
     for original, origin in candidates:
@@ -496,10 +507,13 @@ def style_titles(
         if not key or key in seen:
             continue
         seen.add(key)
+        kept_back = bool(kept_terms) and bool(named_term(original, kept_terms))
         rows.append({
             "title": shaped,
             "origin": origin,
-            "spoiler": bool(rules.get("avoid_whole_quote")) and _is_spoiler(original, exact_quote or ""),
+            # Either reason puts a title last; "why" is the one shown.
+            "spoiler": kept_back or (bool(rules.get("avoid_whole_quote")) and _is_spoiler(original, exact_quote or "")),
+            "why": KEPT_BACK_REASON if kept_back else SPOILER_REASON,
             "too_long": limit is not None and len(shaped) > limit,
             "off_style": origin == THE_TOOL and not _suits_style(shaped, rules.get("style")),
         })
@@ -512,8 +526,12 @@ def style_titles(
         row["spoiler"], row["too_long"], _ORIGIN_ORDER.index(row["origin"]), row["off_style"]))
     notes: list[str] = []
     spoilers = [row for row in rows if row["spoiler"]]
+    named = any(row["why"] == KEPT_BACK_REASON for row in spoilers)
     if len(spoilers) == len(rows):
-        notes.append("Every title gives the closing line away. Write one that keeps the ending back.")
+        notes.append(
+            "Every title gives the ending away or names what you asked to keep back. Write one that does neither."
+            if named else
+            "Every title gives the closing line away. Write one that keeps the ending back.")
     # Too long, and placed below a title that fits. A spoiler keeps its own reason.
     long_rows: list[dict] = []
     if limit is not None:
@@ -524,8 +542,10 @@ def style_titles(
             long_rows = [row for row in rows if row["too_long"] and not row["spoiler"]]
         elif len(spoilers) < len(rows):
             notes.append(
-                f"The only titles within {limit} characters give the closing line away, "
-                "so a longer one is first.")
+                f"The only titles within {limit} characters "
+                + ("give the ending away or name what you asked to keep back, " if named
+                   else "give the closing line away, ")
+                + "so a longer one is first.")
     if long_rows:
         count = len(long_rows)
         start, end = ("1 title is", "was") if count == 1 else (f"{count} titles are", "were")
@@ -536,7 +556,7 @@ def style_titles(
         "origins": [row["origin"] for row in rows],
         "moved_down": [
             *({"title": row["title"], "reason": f"longer than {limit} characters"} for row in long_rows),
-            *({"title": row["title"], "reason": SPOILER_REASON} for row in spoilers),
+            *({"title": row["title"], "reason": row["why"]} for row in spoilers),
         ],
         "notes": notes,
     }

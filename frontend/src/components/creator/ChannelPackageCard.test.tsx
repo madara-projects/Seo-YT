@@ -72,6 +72,7 @@ describe("ChannelPackageCard", () => {
     ["empty", {}],
     ["blank in every part", { title: " ", titles: [], description: "", tags: [], timing_ideas: {} }],
     ["only notes", { profile: PACK.profile, notes: [PROFILE_NOTE], tag_notes: ["A note."], description_notes: ["A note."] }],
+    ["only sentences left out", { profile: PACK.profile, description_left_out: ["His mother had been calling all night."] }],
   ] as [string, ChannelPackage | null | undefined][])("renders nothing when the package is %s", (_name, pack) => {
     const { container } = render(<ChannelPackageCard pack={pack} />);
     expect(container).toBeEmptyDOMElement();
@@ -205,6 +206,47 @@ describe("ChannelPackageCard", () => {
     render(<ChannelPackageCard pack={{ ...PACK, description_notes: undefined }} />);
     expect(screen.getByTestId("channel-description")).toBeInTheDocument();
     expect(screen.queryByTestId("channel-description-notes")).not.toBeInTheDocument();
+  });
+
+  it.each([
+    [1, ["His mother had been calling all night."]],
+    [2, ["His mother had been calling all night.", "Kabir never picked up."]],
+  ] as [number, string[]][])("lists the %i left out of the description, closed, under its notes", (count, sentences) => {
+    render(<ChannelPackageCard pack={{ ...PACK, description_left_out: sentences }} />);
+    const section = screen.getByRole("region", { name: "Description" });
+    const leftOut = within(section).getByTestId("channel-description-left-out");
+    // Closed until the creator opens it, with the count on its face.
+    expect(leftOut.tagName).toBe("DETAILS");
+    expect(leftOut).not.toHaveAttribute("open");
+    expect(leftOut.querySelector("summary")).toHaveTextContent(`Left out of the description (${count})`);
+    const listed = within(within(leftOut).getByRole("list", { name: "Sentences left out of the description" })).getAllByRole("listitem");
+    expect(listed.map((item) => item.textContent)).toEqual(sentences);
+    // The sentences are not in the text that is copied, and the list comes after the notes.
+    expect(within(section).getByTestId("channel-description")).not.toHaveTextContent(sentences[0]!);
+    const notes = within(section).getByTestId("channel-description-notes");
+    expect(notes.compareDocumentPosition(leftOut) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
+  it.each([
+    ["missing", undefined],
+    ["empty", []],
+    ["blank", [" ", ""]],
+  ] as [string, string[] | undefined][])("shows no left-out list when it is %s", (_name, description_left_out) => {
+    render(<ChannelPackageCard pack={{ ...PACK, description_left_out }} />);
+    expect(screen.getByTestId("channel-description")).toBeInTheDocument();
+    expect(screen.queryByTestId("channel-description-left-out")).not.toBeInTheDocument();
+    expect(screen.queryByText(/Left out of the description/)).not.toBeInTheDocument();
+  });
+
+  it("shows the sentences left out of a description that has no notes and no text left", () => {
+    render(
+      <ChannelPackageCard
+        pack={{ ...PACK, description: "", description_notes: [], description_left_out: ["His mother had been calling all night."] }}
+      />,
+    );
+    const section = screen.getByRole("region", { name: "Description" });
+    expect(within(section).getByTestId("channel-description-left-out")).toHaveTextContent("Left out of the description (1)");
+    expect(within(section).queryByTestId("channel-description")).not.toBeInTheDocument();
   });
 
   it("says when YouTube's suggestions could not be read for the tags", () => {

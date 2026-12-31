@@ -260,14 +260,18 @@ def test_kind_of_lost_reads_the_emoji_from_the_title_alone():
 def test_no_slot_ranks_an_hour_on_a_few_films(profile):
     for slot in profile["timing"]["slots"]:
         why = slot["why"].lower()
-        assert not re.search(r"\b(weak|best|dead|started well|strong)\b", why)
-        assert "too few films" in why
+        # No word that ranks an hour, and no number: the numbers written here on 30 December were
+        # incomplete (three of five films) and were out of date the same evening.
+        assert not re.search(r"\b(weak|weaker|best|better than|worse|worst|dead|good|strong|stronger|well|"
+                             r"winner|winning|proved|works|peak|prime|top|most views|more views)\b", why)
+        assert not re.search(r"\d", why)
+        assert "no hour is proven better" in why and "too few to compare" in why
 
 
 def test_the_description_rule_reaches_the_writer_after_the_title_rule():
     channel = channel_fields("Kind of Lost", None)
     rules = with_channel_rules("No music names.", channel)
     assert rules == f"No music names. {KIND_OF_LOST['title_rules']} {KIND_OF_LOST['description_rules']}"
-    assert "never tell how the story ends" in writer_prompt("Kind of Lost")
+    assert "never tell how the story turns or ends" in writer_prompt("Kind of Lost")
     assert "description_rules" not in THERLA_BRO
     assert with_channel_rules("", channel_fields("Therla Bro", None)) == THERLA_BRO["title_rules"]

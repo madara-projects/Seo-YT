@@ -249,7 +249,12 @@ research lab:
   or a plan), and a missing or empty object draws nothing. Each title is listed
   once; a title the server moved down is shown only under "Moved down the
   list", with its reason. The notes for titles, tags and the description are
-  printed under their own part. Every title, the description and the tags have
+  printed under their own part. Under the description's notes, a closed
+  disclosure "Left out of the description (n)" (`channel-description-left-out`)
+  lists `description_left_out`: the sentences of the written description the
+  server took out because they tell the ending or name something kept back, so
+  the creator can read what went and put one back by hand; nothing is drawn
+  for an empty or missing list. Every title, the description and the tags have
   a copy button. Title lengths are counted with `Array.from`, so an emoji is
   one character, as the backend counts it. The card takes the run's
   `generation_quality` and shows `FailedGateChip` for a RED package. It
@@ -261,20 +266,25 @@ research lab:
   `pages/Creator.test.tsx`.
 - **The channel package fields are a second optional card on the Creator
   form.** `CHANNEL_PACKAGE_FIELDS` in `components/creator/SetupScreen.tsx`
-  lists the seven fields: `title_ideas`, `tag_ideas`, `description_line`,
-  `uploads_per_day`, `description_facts`, `sources` and `credits`. They are
+  lists the eight fields: `title_ideas`, `tag_ideas`, `description_line`,
+  `keep_back`, `uploads_per_day`, `description_facts`, `sources` and
+  `credits`. They are
   drawn in their own `OptionalCard`, "For your channel package (optional)",
   below "More details (optional)"; it is closed at first, counts its own
   filled fields and opens itself when a field inside has an error. The limits
   in `schemas/creator.ts` are the backend's: 600 characters for the title and
-  tag ideas, 300 for the line, 1,500 for the facts, 2,000 each for sources and
-  credits. `uploads_per_day` is typed as text, accepts one digit from 0 to 6
+  tag ideas, 300 for the line, 300 for `keep_back`, 1,500 for the facts, 2,000
+  each for sources and credits. `keep_back` ("Keep back (do not name)") is one
+  line of people or things, separated by commas, that the titles, description,
+  tags and hashtags must not name; the app cannot know a story's twist unless
+  it is told. `uploads_per_day` is typed as text, accepts one digit from 0 to 6
   and is sent as a number. Like the other optional fields, each is sent only
   when filled. The form does not ask which channels have a profile: the fields
   are always offered and the backend ignores them for a channel without one.
   Tests in `pages/Creator.test.tsx`: the filled fields are sent and only
-  those, a number the backend would reject is refused, and the last run's
-  values are shown again when editing.
+  those, a number the backend would reject is refused, the keep-back field is
+  sent and stops at 300 characters, and the last run's values are shown again
+  when editing.
 - **Upload timing shows a slot only when the server's test passed on a current
   answer.** The one way to a slot is `pattern_status === "passed"` together
   with `stale === false` (`lib/uploadTiming.ts`); `basis`, `personalized` and a

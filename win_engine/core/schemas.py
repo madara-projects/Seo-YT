@@ -99,6 +99,10 @@ class AnalyzeRequest(_Request):
     uploads_per_day: int = Field(default=0, ge=0, le=6, description="Planned uploads a day; 0 = the channel profile's own")
     title_ideas: str = Field(default="", max_length=600, description="The creator's own title ideas, one per line")
     tag_ideas: str = Field(default="", max_length=600, description="Tags the creator already checked, separated by commas")
+    keep_back: str = Field(
+        default="", max_length=300,
+        description="People or things the channel package must not name, separated by commas (a story's turn)",
+    )
 
     @field_validator("target_channel")
     @classmethod

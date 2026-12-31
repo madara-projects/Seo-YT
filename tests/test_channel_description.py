@@ -795,7 +795,7 @@ def test_a_short_name_is_a_name():
 def test_words_are_read_with_what_their_capital_says():
     assert channel_description._marked_words('He said, "Come home, Kabir." Dr. Rao’s friends waited — Then NOTHING.') == [
         ("he", "start"), ("said", ""), ("come", "start"), ("home", ""), ("kabir", "inside"), ("dr", "start"),
-        ("rao", "inside"), ("friend", ""), ("waited", ""), ("then", "start"), ("nothing", ""),
+        ("rao", "inside"), ("friend", ""), ("waited", ""), ("then", "start"), ("nothing", "loud"),
     ]
     assert channel_description._marked_words("don't stop, Mary-Jane") == [
         ("dont", ""), ("stop", ""), ("mary", "inside"), ("jane", "inside"),
@@ -815,8 +815,514 @@ def test_the_same_story_gives_the_same_description_and_nothing_given_is_changed(
             ONE_LEFT_OUT,
             "Only 2 of the 3 hashtags this channel uses were available.",
         ],
+        "left_out": [TELLS],
     }
     assert profile == KIND_OF_LOST
+
+
+# --- people are kept back from the first third on, and a name is a word written as one ---
+
+# Sixty-four sentences. Farid and the landlord belong to the first third; the girl's grandfather is
+# first spoken of in sentence 31 and Tara is first named in sentence 34, in the middle of the story.
+RADIO_SHOP = " ".join([
+    "The shop was two metres wide.", "Nila mended radios in it for nineteen years.", "Nobody bought radios any more.",
+    "People brought them in anyway.", "Farid came every Friday with the same broken set.",
+    "He said it only needed a new dial.", "It needed a new everything.",
+    "She fixed it each week and charged him for a dial.", "The street outside got louder every year.",
+    "The shop stayed quiet.", "She liked it that way.", "One radio on the top shelf never worked.",
+    "It had no back and no label on it.", "She dusted it on the first day of every month.",
+    "Farid asked once why she kept it.", "She said it was waiting for a part.", "That was nearly true.",
+    "In March the landlord put a notice on the door.", "The building would come down in June.",
+    "She read the notice twice and went back to work.", "Farid offered to carry the shelves.",
+    "She told him there was time.", "April was slow.", "She sold the spare valves by weight.",
+    "She gave the soldering iron to a boy from the tea shop.", "The top shelf she left alone.",
+    "On the last day of May a girl walked in with a paper bag.", "She was about twelve.",
+    "She put the bag on the counter and did not say hello.", "Inside was the back of a radio.",
+    '"My grandfather said you would know it," the girl said.', "Nila knew it before she touched it.",
+    "She asked the girl what she was called.", '"Tara," the girl said.', "The back fitted the radio on the top shelf.",
+    "It had always fitted.", "The girl watched her turn the four screws.",
+    "The radio hummed, and Tara clapped once.", "It was playing a film song older than both of them.",
+    "Tara said her grandfather sang that one badly.", "Nila laughed for the first time that spring.",
+    "He had built the set with her when she was nine.", "Then the two families stopped speaking.",
+    "Nobody remembered the reason now.", "He kept the back so that she would have to come for it.",
+    "She kept the rest so that he would.", "Neither of them came.", "Forty years is a long time to wait for a part.",
+    "Tara did not know any of this.", "She only knew the way home.", "Nila locked the shop at noon.",
+    "She had never locked it at noon.", "Farid saw her from across the street and said nothing.",
+    "They took the ferry across the harbour.", "Tara carried the radio in both arms.", "It played the whole way.",
+    "The house had a blue gate.", "An old man was sitting behind it with a blanket on his knees.",
+    "He looked at the radio first.", "Then he looked at her.", '"You took your time," he said.',
+    '"So did you," she said.', "Tara turned the volume up.", "In June the building came down, and nobody was in it.",
+])
+ABOUT_NILA = "Nila has mended radios in a shop two metres wide for nineteen years."
+ABOUT_FARID = "Farid brings her the same broken set every Friday."
+NAMES_THEM = "Then a girl called Tara walks in with something her grandfather kept for forty years."
+
+
+def left_out_of(description, script=STORY, profile=STORY_PROFILE, **more):
+    """What is left of the writer's text, the notes, and the sentences left out."""
+
+    result = build_description(description, hashtags=["#a", "#b"], profile=profile, script=script, **more)
+    assert result["hashtags"] == ["#shorts", "#a", "#b"]
+    return result["description"].removesuffix("\n\n#shorts #a #b"), result["notes"], result["left_out"]
+
+
+def test_the_people_of_the_long_story_first_appear_in_its_middle():
+    sentences = channel_description._story_sentences(RADIO_SHOP)
+    first = {word: next(at for at, sentence in enumerate(sentences) if word in sentence) for word in ("grandfather", "Tara")}
+
+    assert len(sentences) == 64
+    # After the first third (21 sentences) and long before the last quarter (the last 16).
+    assert first == {"grandfather": 30, "Tara": 33}
+    assert all(word not in " ".join(sentences[:21]) for word in first)
+
+
+def test_a_sentence_naming_the_people_of_the_middle_is_left_out_and_shown():
+    result = build_description(
+        f"{ABOUT_NILA} {ABOUT_FARID}\n\n{NAMES_THEM} Would you have waited?", hashtags=["#a", "#b"],
+        profile=STORY_PROFILE, script=RADIO_SHOP, short=False,
+    )
+
+    assert result == {
+        "description": f"{ABOUT_NILA} {ABOUT_FARID}\n\nWould you have waited?\n\n#a #b",
+        "hashtags": ["#a", "#b"],
+        "notes": [ONE_LEFT_OUT, "Only 2 of the 3 hashtags this channel uses were available."],
+        "left_out": [NAMES_THEM],
+    }
+
+
+@pytest.mark.parametrize("sentence", [
+    "Tara is twelve and does not say hello.",  # a name of the film counts as the first word too
+    "Tara's paper bag changes everything.",
+    "A GIRL CALLED TARA.",
+    "It was her grandfather all along.",
+    "Two grandfathers would have been too many.",
+    "They take the ferry across the harbour.",  # two words only the last quarter uses
+    '"You took your time," he said.',  # a sentence of the last quarter, said again
+])
+def test_each_way_of_telling_the_long_story_is_left_out(sentence):
+    assert left_out_of(f"{ABOUT_NILA} {sentence}", RADIO_SHOP) == (ABOUT_NILA, [ONE_LEFT_OUT], [sentence])
+
+
+@pytest.mark.parametrize("sentence", [
+    ABOUT_FARID,  # he is in the first third
+    "The landlord wants the building down by June.",
+    "One radio on the top shelf never worked.",
+    "A girl walks in with a paper bag.",  # the middle of the story, but nobody is named
+    "A quiet film about a shop, a shelf and a part that was missing.",
+    "Would you have crossed the harbour?",  # one word of the ending is not enough
+])
+def test_a_sentence_about_the_first_third_of_the_long_story_stays(sentence):
+    assert left_out_of(f"{ABOUT_NILA} {sentence}", RADIO_SHOP) == (f"{ABOUT_NILA} {sentence}", [], [])
+
+
+# Ten sentences: Mrs. Dsouza is named in the sixth, which is neither the first third nor the last quarter.
+STAIRS = (
+    "The lift in our building has been broken since March. I take the stairs with the shopping. "
+    "On the third floor a door is always open a little. I never look in. Today a voice said my name. "
+    "It was Mrs. Dsouza, who taught me in class two. She had watched me climb for a year. "
+    "She had a chair ready by the door. I sat down with the bags still in my hands. We did not talk about the lift."
+)
+ABOUT_STAIRS = "A film about the stairs you climb every day."
+
+
+def test_somebody_named_in_the_middle_of_a_short_story_is_kept_back():
+    assert len(channel_description._story_sentences(STAIRS)) == 10
+    names_her = "Then Mrs. Dsouza calls him in."
+
+    assert left_out_of(f"{ABOUT_STAIRS} {names_her}", STAIRS) == (ABOUT_STAIRS, [ONE_LEFT_OUT], [names_her])
+    assert left_out_of(f"{ABOUT_STAIRS} Somebody has been watching from the third floor.", STAIRS) == (
+        f"{ABOUT_STAIRS} Somebody has been watching from the third floor.", [], [],
+    )
+
+
+def family_story(word):
+    """Twelve sentences; the family word comes in the fifth, after the first third and before the last quarter."""
+
+    return (
+        "The bakery opened at five every morning. I walked past it on the way to the station. I never went in. "
+        f"The woman behind the glass waved anyway. People said she was the owner's {word}. I looked at my shoes. "
+        "That went on for two winters. Then the shutters stayed down for a week. I stood there longer than I meant to. "
+        "On the eighth day they went up. She was behind the glass. This time I waved first."
+    )
+
+
+@pytest.mark.parametrize("word", """
+    mother mom mum mommy mummy mama amma maa father dad daddy papa appa parent parents brother sister wife husband
+    son daughter grandmother grandma grandfather grandpa grandson granddaughter uncle aunt aunty cousin niece nephew
+""".split())
+def test_every_family_word_is_somebody_kept_back(word):
+    names_them = f"She turns out to be the owner's {word}."
+
+    assert left_out_of(f"{HARMLESS} {names_them}", family_story(word)) == (HARMLESS, [ONE_LEFT_OUT], [names_them])
+    assert left_out_of(f"{HARMLESS} {names_them.upper()}", family_story(word))[2] == [names_them.upper()]
+    # Spoken of in the first third, the same word is nobody new.
+    known = family_story(word).replace("I never went in.", f"My {word} never went in.")
+    assert left_out_of(f"{HARMLESS} {names_them}", known) == (f"{HARMLESS} {names_them}", [], [])
+
+
+@pytest.mark.parametrize("word", ["friend", "neighbour", "teacher", "boss"])
+def test_a_word_that_is_not_a_family_word_keeps_nobody_back(word):
+    names_them = f"She turns out to be the owner's {word}."
+
+    assert left_out_of(f"{HARMLESS} {names_them}", family_story(word)) == (f"{HARMLESS} {names_them}", [], [])
+
+
+BAKERY = (
+    "The bakery opened at five every morning. I walked past it on the way to the station. I never went in. "
+    "The woman behind the glass waved anyway. I looked at my shoes. That went on for two winters. "
+    "Then the shutters stayed down for a week. I stood there longer than I meant to."
+)
+ON_NEW_YEARS_EVE = "They opened again on New Year's Eve. She was behind the glass. This time I waved first."
+SIGNED_OFF = "She was behind the glass. I waved first. This was Kind of Lost."
+NAMED_HOPE = "She was behind the glass. I waved first. She had painted one word on the shutters, and it was Hope."
+SAYS_HOME = "She was behind the glass. I waved first. The sign on the door says Home again."
+
+
+@pytest.mark.parametrize("ending, harmless", [
+    (ON_NEW_YEARS_EVE, "A new story every week."),
+    (ON_NEW_YEARS_EVE, "Have you waited a whole year for someone?"),
+    (SIGNED_OFF, "For anyone who has lost someone."),
+    (NAMED_HOPE, "A quiet film about home and hope."),
+    (SAYS_HOME, "A short story about finding your way home."),
+])
+def test_an_everyday_word_is_not_the_name_the_film_writes_with_a_capital(ending, harmless):
+    assert left_out_of(f"{HARMLESS} {harmless}", f"{BAKERY} {ending}") == (f"{HARMLESS} {harmless}", [], [])
+
+
+@pytest.mark.parametrize("ending, names_it", [
+    (ON_NEW_YEARS_EVE, "A film for New Year."),
+    (ON_NEW_YEARS_EVE, "It all happens on the Eve of a new year."),
+    (SIGNED_OFF, "This is Kind of Lost."),
+    (NAMED_HOPE, "She calls it Hope."),
+    (SAYS_HOME, "The door says Home."),
+])
+def test_the_same_word_written_as_a_name_is_still_left_out(ending, names_it):
+    assert left_out_of(f"{HARMLESS} {names_it}", f"{BAKERY} {ending}") == (HARMLESS, [ONE_LEFT_OUT], [names_it])
+
+
+def test_a_word_the_film_also_writes_small_is_a_name_only_inside_the_writers_sentence():
+    script = f"{BAKERY} {ON_NEW_YEARS_EVE.replace('Eve.', 'Eve, under a new sign.')}"
+
+    assert left_out_of(f"{HARMLESS} New films every week.", script) == (f"{HARMLESS} New films every week.", [], [])
+    assert left_out_of(f"{HARMLESS} A film for New Year.", script) == (HARMLESS, [ONE_LEFT_OUT], ["A film for New Year."])
+
+
+OPENS_TWICE = "Imran had baked through every one of those nights. Imran never told anybody. On the eighth day the shutters went up."
+OPENS_ONCE = "Imran had baked through every one of those nights. Nobody had told me. On the eighth day the shutters went up."
+
+
+def test_a_name_that_only_opens_sentences_of_the_script_is_a_name_when_it_opens_two():
+    twice, once = f"{BAKERY} {OPENS_TWICE}", f"{BAKERY} {OPENS_ONCE}"
+
+    assert left_out_of(f"{HARMLESS} Imran knew all along.", twice) == (HARMLESS, [ONE_LEFT_OUT], ["Imran knew all along."])
+    assert left_out_of(f"{HARMLESS} It was Imran all along.", twice) == (HARMLESS, [ONE_LEFT_OUT], ["It was Imran all along."])
+    # Opening one sentence, the word may be any word: only a capital inside the writer's sentence makes it a name.
+    assert left_out_of(f"{HARMLESS} Imran knew all along.", once) == (f"{HARMLESS} Imran knew all along.", [], [])
+    assert left_out_of(f"{HARMLESS} It was Imran all along.", once) == (HARMLESS, [ONE_LEFT_OUT], ["It was Imran all along."])
+    # Written small, it is no name at all.
+    assert left_out_of(f"{HARMLESS} Then imran knew.", twice) == (f"{HARMLESS} Then imran knew.", [], [])
+
+
+def test_a_word_that_opens_one_sentence_of_the_script_is_not_taken_for_somebody():
+    script = f"{BAKERY} Snow covered the step that week. Nobody swept it. On the eighth day the shutters went up."
+
+    assert left_out_of(f"{HARMLESS} Snow, a bakery and two winters.", script) == (
+        f"{HARMLESS} Snow, a bakery and two winters.", [], [],
+    )
+    # A common word opens many sentences and is never somebody.
+    assert left_out_of(f"{HARMLESS} Then nothing. Nobody came.", f"{BAKERY} {OPENS_TWICE} Then I knew. Then I cried.")[2] == []
+
+
+def test_a_name_the_script_never_writes_with_a_capital_is_not_seen_but_the_rest_still_works():
+    script = (
+        f"{BAKERY} It was imran who had baked through those nights. He never told his mother. "
+        "On the eighth day the shutters went up."
+    )
+
+    assert left_out_of(f"{HARMLESS} Imran knew all along.", script) == (f"{HARMLESS} Imran knew all along.", [], [])
+    assert left_out_of(f"{HARMLESS} His mother knew.", script) == (HARMLESS, [ONE_LEFT_OUT], ["His mother knew."])
+    # Two words that only the ending uses.
+    assert left_out_of(f"{HARMLESS} Imran baked every night.", script) == (HARMLESS, [ONE_LEFT_OUT], ["Imran baked every night."])
+
+
+def test_a_script_typed_all_in_small_letters_is_one_sentence_and_keeps_nothing_back():
+    script = f"{BAKERY} {OPENS_TWICE} It was his mother who told me.".lower()
+    text = f"{HARMLESS} His mother knew."
+
+    assert len(channel_description._story_sentences(script)) == 1
+    assert left_out_of(text, script) == (text, [], [])
+    # What the creator asked for needs no script.
+    assert left_out_of(text, script, keep_back=["his mother"]) == (HARMLESS, [ONE_NAMED], ["His mother knew."])
+
+
+# --- what was left out is shown ---
+
+
+def test_the_sentences_left_out_come_back_trimmed_and_in_the_order_they_stood():
+    result = build_description(
+        f"{TELLS}  \n\n  {HARMLESS}   The hospital is calling.\n🤍 Kabir never stopped asking.", hashtags=["#a", "#b"],
+        profile=STORY_PROFILE, script=STORY,
+    )
+
+    assert result["left_out"] == [TELLS, "The hospital is calling.", "🤍 Kabir never stopped asking."]
+    assert result["notes"] == ["Left out 3 sentences that tell how the film ends."]
+    assert result["description"] == f"{HARMLESS}\n\n#shorts #a #b"
+
+
+@pytest.mark.parametrize("more", [
+    {}, {"keep_back": ["his mother", "Kabir"]}, {"profile": {}}, {"profile": KIND_OF_LOST, "exact_quote": QUOTE},
+    {"quote": True}, {"script": ""}, {"script": RADIO_SHOP},
+])
+def test_nothing_left_out_is_an_empty_list_and_no_note(more):
+    result = build_description(HARMLESS, hashtags=["#a", "#b"], **{"profile": STORY_PROFILE, "script": STORY, **more})
+
+    assert result["left_out"] == []
+    assert result["notes"] == []
+    assert HARMLESS in result["description"]
+
+
+def test_an_empty_description_has_an_empty_list_too():
+    assert build_description("", hashtags=[], profile={}, keep_back=["Kabir"]) == {
+        "description": "", "hashtags": [], "notes": ["There was no text to arrange, so the description is empty."], "left_out": [],
+    }
+
+
+# --- what the creator asked to keep back ---
+
+ASKED = ["his mother", "Kabir", "school friend", "the call"]
+NAMES_MOTHER = "His mother had kept every letter."
+ONE_NAMED = "Left out 1 sentence that names what you asked to keep back."
+TWO_NAMED = "Left out 2 sentences that name what you asked to keep back."
+
+
+@pytest.mark.parametrize("profile", [{}, OPENING_PROFILE, QUOTE_PROFILE, STORY_PROFILE, KIND_OF_LOST, THERLA_BRO])
+@pytest.mark.parametrize("video", [
+    {}, {"quote": True}, {"short": False}, {"quote": True, "short": False},
+    {"script": "I stopped texting first. Nobody noticed. Then somebody did."}, {"script": STORY}, {"script": RADIO_SHOP},
+])
+def test_what_was_asked_is_kept_back_for_every_channel_and_every_video(profile, video):
+    result = build_description(
+        f"{HARMLESS} {NAMES_MOTHER}", hashtags=["#a"], profile=profile, exact_quote=QUOTE, keep_back=["his mother"], **video,
+    )
+
+    assert result["left_out"] == [NAMES_MOTHER]
+    assert ONE_NAMED in result["notes"]
+    assert not any("how the film ends" in note for note in result["notes"])
+    assert HARMLESS in result["description"]
+    assert "mother" not in result["description"].casefold()
+
+
+@pytest.mark.parametrize("sentence", [
+    "Mothers always know.",  # a plain plural
+    "A MOTHER'S MESSAGE.",
+    "My mother had been there all along.",  # "his" in the term is not compared
+    "Kabir’s train arrives at noon.",
+    "Then kabir writes.",
+    "An old school friend turns up.",
+    "Old School Friends never forget.",
+    "Two calls came that night.",
+    "It ends with a call.",
+])
+def test_a_term_is_found_as_whole_words_whatever_the_case_or_the_ending(sentence):
+    assert left_out_of(f"{HARMLESS} {sentence}", "", {}, keep_back=ASKED) == (HARMLESS, [ONE_NAMED], [sentence])
+
+
+@pytest.mark.parametrize("sentence", [
+    "Nothing smothers a quiet room.",
+    "Callum called it a night.",
+    "A friend from school turns up.",  # the words of a term must stand together, in their order
+    "The schools were friendly.",
+    "Kabira sang that evening.",
+    "His mum had kept every letter.",  # other words for the same person are not found
+])
+def test_a_longer_word_or_another_order_is_not_the_term(sentence):
+    assert left_out_of(f"{HARMLESS} {sentence}", "", {}, keep_back=ASKED) == (f"{HARMLESS} {sentence}", [], [])
+
+
+def test_two_sentences_that_name_a_term_are_counted_in_one_note():
+    text = f"{NAMES_MOTHER} {HARMLESS}\n\nKabir drove all night. Would you have answered?"
+
+    assert left_out_of(text, "", {}, keep_back=ASKED) == (
+        f"{HARMLESS}\n\nWould you have answered?", [TWO_NAMED], [NAMES_MOTHER, "Kabir drove all night."],
+    )
+
+
+def test_a_sentence_both_rules_leave_out_is_counted_once_as_asked():
+    assert left_out_of(f"{HARMLESS} {TELLS}", keep_back=["Kabir"]) == (HARMLESS, [ONE_NAMED], [TELLS])
+    # One sentence for each reason: two notes, and the sentences in the order they stood.
+    assert left_out_of(f"The hospital is calling. {HARMLESS} {TELLS}", keep_back=["Kabir"]) == (
+        HARMLESS, [ONE_LEFT_OUT, ONE_NAMED], ["The hospital is calling.", TELLS],
+    )
+    # The film's last sentence said again names Kabir as well.
+    last = "She said Kabir had been asking for me all week."
+    assert left_out_of(f"{HARMLESS} {last}", keep_back=["Kabir"]) == (HARMLESS, [ONE_NAMED], [last])
+
+
+def test_the_creators_own_lines_may_name_what_was_asked():
+    facts = "His mother kept every letter. Kabir drove through the night."
+    viewer_line = "For Kabir, and for his mother."
+    quote = "My mother never calls first."
+
+    result = build_description(
+        f"{quote}\n\n{HARMLESS} {NAMES_MOTHER}\n\n{viewer_line}", hashtags=["#a", "#b"], profile=QUOTE_PROFILE,
+        exact_quote=quote, viewer_line=viewer_line, facts=facts, sources="Kabir", credits="Voice: Kabir's mother.",
+        keep_back=ASKED,
+    )
+    assert result["description"] == (
+        f"{quote}\n\n{HARMLESS}\n\n{viewer_line}\n\n{facts}\n\nSources: Kabir\n\n#shorts #a #b\n\nVoice: Kabir's mother."
+    )
+    # The quote and the viewer's line the writer said again are the creator's: they are not counted.
+    assert result["left_out"] == [NAMES_MOTHER]
+    assert result["notes"] == [ONE_NAMED]
+
+
+def test_terms_that_say_nothing_are_not_read():
+    text = f"{HARMLESS} A man and x mark the spot."
+
+    for nothing in ((), [], None, "", " , ;\n", ["", " ", "a", "x", None, "'", "#"]):
+        assert left_out_of(text, "", {}, keep_back=nothing) == (text, [], [])
+
+
+def test_one_item_may_hold_several_terms():
+    text = f"{HARMLESS} {NAMES_MOTHER} Kabir drove all night."
+
+    for asked in ("his mother, Kabir", "My Mother;kabir", "his mother\nKabir", ["his mother, the call", "Kabir"], ("mother", "Kabir")):
+        assert left_out_of(text, "", {}, keep_back=asked) == (HARMLESS, [TWO_NAMED], [NAMES_MOTHER, "Kabir drove all night."])
+
+
+def test_a_small_word_alone_is_a_term_and_before_another_word_it_is_not_compared():
+    text = f"{HARMLESS} She kept her letters. He kept the lamp."
+
+    assert left_out_of(text, "", {}, keep_back=["her"])[2] == ["She kept her letters."]
+    assert left_out_of(text, "", {}, keep_back=["her the lamp"])[2] == ["He kept the lamp."]
+
+
+def test_only_the_first_twenty_terms_are_read():
+    terms = [f"name{number}" for number in range(25)]
+    text = f"{HARMLESS} Here comes name19. Here comes name20."
+
+    assert channel_description.KEEP_BACK_MOST == 20
+    assert left_out_of(text, "", {}, keep_back=terms) == (f"{HARMLESS} Here comes name20.", [ONE_NAMED], ["Here comes name19."])
+    assert left_out_of(text, "", {}, keep_back=["", "a", *terms, *terms])[2] == ["Here comes name19."]
+
+
+def test_the_opening_taken_from_the_script_does_not_name_what_was_asked():
+    script = "My mother never calls first. I stopped calling too. Nobody noticed."
+
+    assert left_out_of(NAMES_MOTHER, script, {}, keep_back=["his mother"]) == ("I stopped calling too.", [ONE_NAMED], [NAMES_MOTHER])
+    assert left_out_of("", script, {}, keep_back=["Kabir"]) == ("My mother never calls first. I stopped calling too.", [], [])
+
+
+def test_a_term_in_tamil_is_found():
+    assert left_out_of(f"{HARMLESS} அம்மா தினமும் எழுதினாள்.", "", {}, keep_back=["அம்மா"]) == (
+        HARMLESS, [ONE_NAMED], ["அம்மா தினமும் எழுதினாள்."],
+    )
+
+
+# --- hashtags that name what is kept back, and hashtags that end in "shorts" ---
+
+ENDS_WITH_MOTHER = "Left out a hashtag that tells how the film ends: #mother."
+TWO_OF_THREE = "Only 2 of the 3 hashtags this channel uses were available."
+
+
+def hashtag_line(hashtags, description=HARMLESS, profile=STORY_PROFILE, script=STORY, **more):
+    result = build_description(description, hashtags=hashtags, profile=profile, script=script, **more)
+    assert result["description"].endswith(" ".join(result["hashtags"]))
+    assert result["left_out"] == []
+    return result["hashtags"], result["notes"]
+
+
+def test_a_hashtag_that_names_somebody_kept_back_is_left_out():
+    assert hashtag_line(["#mother", "#a", "#b"]) == (["#shorts", "#a", "#b"], [ENDS_WITH_MOTHER])
+    assert hashtag_line(["#mother", "#a"]) == (["#shorts", "#a"], [ENDS_WITH_MOTHER, TWO_OF_THREE])
+    assert hashtag_line(["#a", "#Kabir", "#MOTHERS", "#b"]) == (["#shorts", "#a", "#b"], [
+        "Left out a hashtag that tells how the film ends: #Kabir.", "Left out a hashtag that tells how the film ends: #MOTHERS.",
+    ])
+    # Found in the writer's text, it goes the same way, and is named once.
+    assert hashtag_line(["#mother", "#a", "#b"], f"{HARMLESS}\n\n#Mother #kabir") == (["#shorts", "#a", "#b"], [
+        ENDS_WITH_MOTHER, "Left out a hashtag that tells how the film ends: #kabir.",
+    ])
+    assert hashtag_line(["#mother", "#a", "#b"], script=RADIO_SHOP) == (["#shorts", "#mother", "#a"], [])
+    assert hashtag_line(["#Tara", "#grandfather", "#Farid", "#b"], script=RADIO_SHOP) == (["#shorts", "#Farid", "#b"], [
+        "Left out a hashtag that tells how the film ends: #Tara.", "Left out a hashtag that tells how the film ends: #grandfather.",
+    ])
+
+
+def test_the_creators_own_hashtag_may_name_somebody_kept_back():
+    assert hashtag_line(["#mother", "#a", "#b"], viewer_line="For sons. #mother") == (
+        ["#shorts", "#mother", "#a"], ["Your own hashtag comes right after #shorts."],
+    )
+    assert hashtag_line(["#kabir", "#a"], profile={}, viewer_line="For sons. #Kabir #mother", keep_back=ASKED) == (
+        ["#shorts", "#Kabir", "#mother"], ["Your own hashtags come right after #shorts."],
+    )
+
+
+@pytest.mark.parametrize("more", [
+    {"quote": True}, {"profile": {}}, {"profile": THERLA_BRO}, {"script": "It was his mother. Kabir had asked."}, {"script": ""},
+])
+def test_a_hashtag_is_not_judged_where_no_ending_is_kept_back(more):
+    hashtags, notes = hashtag_line(["#mother", "#kabir", "#a"], **more)
+
+    assert hashtags[:3] == ["#shorts", "#mother", "#kabir"]
+    assert not any("Left out a hashtag" in note for note in notes)
+
+
+def test_a_word_the_script_only_opens_a_sentence_with_is_no_reason_to_leave_a_hashtag_out():
+    script = f"{BAKERY} {OPENS_TWICE}"
+
+    assert hashtag_line(["#imran", "#snow", "#a"], script=script)[0] == ["#shorts", "#imran", "#snow"]
+    assert hashtag_line(["#hope", "#a", "#b"], script=f"{BAKERY} {NAMED_HOPE}") == (["#shorts", "#a", "#b"], [
+        "Left out a hashtag that tells how the film ends: #hope.",
+    ])
+
+
+def test_a_hashtag_that_is_a_term_asked_to_keep_back_is_left_out():
+    asked = "Left out a hashtag you asked to keep back: {}."
+
+    assert hashtag_line(
+        ["#kabir", "#SchoolFriends", "#a", "#schoolfriend", "#mothers", "#calls", "#b"], profile={}, script="", keep_back=ASKED,
+    ) == (["#shorts", "#a", "#b"], [asked.format(tag) for tag in ("#kabir", "#SchoolFriends", "#schoolfriend", "#mothers", "#calls")])
+    assert hashtag_line(["#a", "#b"], f"{HARMLESS}\n\n#Kabir #friendship", {}, "", keep_back=ASKED, quote=True, short=False) == (
+        ["#a", "#b", "#friendship"], [asked.format("#Kabir")],
+    )
+    # Asked for and a person of the ending: said once, as asked.
+    assert hashtag_line(["#mother", "#kabir", "#a", "#b"], keep_back=["his mother"]) == (["#shorts", "#a", "#b"], [
+        asked.format("#mother"), "Left out a hashtag that tells how the film ends: #kabir.",
+    ])
+    # Only the whole hashtag is compared.
+    assert hashtag_line(["#motherhood", "#school", "#friend"], profile={}, script="", keep_back=ASKED) == (
+        ["#shorts", "#motherhood", "#school"], [],
+    )
+
+
+def test_the_notes_on_hashtags_kept_back_stand_between_the_own_and_the_made_up_ones():
+    result = build_description(
+        HARMLESS, hashtags=["#mother", "#BestNewYearQuotes", "#kabir"], profile=STORY_PROFILE, script=STORY,
+        viewer_line="For sons. #home", keep_back=["Kabir"],
+    )
+
+    assert result["hashtags"] == ["#shorts", "#home"]
+    assert result["notes"] == [
+        "Your own hashtag comes right after #shorts.",
+        ENDS_WITH_MOTHER,
+        "Left out a hashtag you asked to keep back: #kabir.",
+        "Left out a made-up hashtag: #BestNewYearQuotes.",
+        TWO_OF_THREE,
+    ]
+
+
+def test_a_hashtag_ending_in_shorts_is_left_out_of_a_long_video_only():
+    arriving = ["#emotionalshorts", "#FunnyShorts", "#shortfilm", "#shortstory", "#a"]
+    five = {"description": {"hashtags": 5}}
+
+    assert hashtag_line(arriving, profile={}, short=False) == (["#shortfilm", "#shortstory", "#a"], [])
+    assert hashtag_line(["#a"], "One line. #sadshorts #kelp", {}, short=False) == (["#a", "#kelp"], [TWO_OF_THREE])
+    assert hashtag_line(arriving, profile=five) == (["#shorts", "#emotionalshorts", "#FunnyShorts", "#shortfilm", "#shortstory"], [])
+    assert hashtag_line(["#a"], "One line. #sadshorts #kelp", {}) == (["#shorts", "#a", "#sadshorts"], [])
+    # The creator's own choice is theirs; only the exact Shorts labels are taken from it, as before.
+    assert hashtag_line(["#a", "#b"], profile={}, viewer_line="For you. #emotionalshorts #shorts", short=False) == (
+        ["#emotionalshorts", "#a", "#b"], ["Left out #shorts: this is a long video.", "Your own hashtag comes first."],
+    )
 
 
 # --- time: a script, a description or a creator's line can be thousands of characters of anything ---
@@ -923,10 +1429,10 @@ def test_a_long_text_of_anything_is_arranged_in_time(text, profile):
     as_script = timed(build_description, "", hashtags=[], profile=profile, script=text)
     everywhere = timed(
         build_description, text, hashtags=[text[:200]], profile=profile, exact_quote=text, script=text,
-        viewer_line=text, facts=text, sources=text, credits=text,
+        viewer_line=text, facts=text, sources=text, credits=text, keep_back=[text, text[:40], "his mother"],
     )
     for result in (as_description, as_script, everywhere):
-        assert set(result) == {"description", "hashtags", "notes"}
+        assert set(result) == {"description", "hashtags", "notes", "left_out"}
         assert result["hashtags"][:1] in ([], ["#shorts"])  # none when there was no text to arrange
 
 
@@ -974,7 +1480,15 @@ def _sentences_up_to(length, make):
     (lambda n: f"Ab{n}.", lambda n: f"Ab{n * 3}.", False),  # one word tells nothing
     (lambda n: f'"Name{n}?" she said to Name{n + 1}.', lambda n: f"Then Name{n * 4} met Name{n * 4 + 1}.", True),
     (lambda n: f"Stone{n} fell on roof{n} and it rained.", lambda n: f"Stone{n * 4} fell on roof{n * 4} and it rained.", True),
-], ids=["sentences", "two words", "one word", "names", "said again"])
+    (lambda n: f"Arjun{n} waited. Arjun{n} left.", lambda n: f"Arjun{n * 5} came back.", True),
+    (lambda n: f"Arjun{n} waited there.", lambda n: f"Arjun{n * 5} came.", False),  # a word that opens one sentence
+    (lambda n: f"A new year{n}, and a New Year{n}.", lambda n: f"New year{n * 3} again.", False),
+    (lambda n: f"Day{n} had no mother in it.", lambda n: f"Then mothers{n} came.", False),
+    (lambda n: f"Day{n} had {'a mother' if n > 400 else 'nobody'} in it.", lambda n: f"Then mothers{n} came, and a mother.", True),
+], ids=[
+    "sentences", "two words", "one word", "names", "said again", "opening names", "one opening", "small and capital",
+    "family word of the start", "family word",
+])
 def test_the_ending_of_a_long_story_is_kept_back_in_time(make_script, make_written, told):
     script, written = _sentences_up_to(LONGEST_STORY, make_script), _sentences_up_to(LONGEST_WRITTEN, make_written)
     assert len(script) > LONGEST_STORY - 100 and len(written) > LONGEST_WRITTEN - 100
@@ -996,6 +1510,66 @@ def test_the_ending_of_a_long_script_of_anything_is_looked_for_in_time(text):
     for description in (text, f"{HARMLESS} {TELLS} {text}"):
         result = timed(build_description, description, hashtags=[], profile=STORY_PROFILE, script=story_script, short=False)
         assert "#shorts" not in result["hashtags"]
+
+
+@pytest.mark.parametrize("text", HEAVY.values(), ids=HEAVY.keys())
+@pytest.mark.parametrize("profile", [OPENING_PROFILE, STORY_PROFILE], ids=["opening", "story"])
+def test_what_was_asked_is_looked_for_in_a_long_text_of_anything_in_time(text, profile):
+    terms = [text, text[:LONGEST_WRITTEN], text[:40], *(f"word{number} " * 200 for number in range(17))]
+    assert len(terms) == channel_description.KEEP_BACK_MOST
+
+    for description in (text[:LONGEST_WRITTEN], f"{HARMLESS} {NAMES_MOTHER} {text}"):
+        result = timed(
+            build_description, description, hashtags=[text[:200]], profile=profile, script=f"{STORY} {text}",
+            keep_back=terms, short=False,
+        )
+        assert set(result) == {"description", "hashtags", "notes", "left_out"}
+    # One item that is the whole text, and the creator's lines as long as the text.
+    result = timed(
+        build_description, f"{HARMLESS} {NAMES_MOTHER} {text}", hashtags=[], profile=profile, script=text, facts=text,
+        viewer_line=text, keep_back=f"his mother, {text}",
+    )
+    # Where the text goes on in small letters, it is the same sentence.
+    assert any(sentence.startswith(NAMES_MOTHER) for sentence in result["left_out"])
+
+
+def test_twenty_terms_are_looked_for_in_the_longest_description_in_time():
+    script = _sentences_up_to(LONGEST_STORY, lambda n: f"Walker{n} crossed bridge number{n} before dawn.")
+    written = _sentences_up_to(LONGEST_WRITTEN, lambda n: f"Walker{n} met friend number{n} at dusk.")
+    count = len(channel_description._sentences(written))
+    terms = [f"the friend number{number * 6}" for number in range(40)]
+    assert len(script) > LONGEST_STORY - 100 and len(written) > LONGEST_WRITTEN - 100 and count > 20 * 6
+
+    result = timed(build_description, written, hashtags=["#a"], profile=OPENING_PROFILE, script=script, keep_back=terms)
+
+    # Only the first twenty terms are read: every sixth sentence up to the 115th.
+    assert result["left_out"] == [f"Walker{number * 6} met friend number{number * 6} at dusk." for number in range(20)]
+    assert result["notes"] == [
+        "Left out 20 sentences that name what you asked to keep back.",
+        "Only 2 of the 3 hashtags this channel uses were available.",
+    ]
+
+
+def test_the_people_of_a_long_story_and_twenty_terms_together_take_no_longer():
+    script = _sentences_up_to(LONGEST_STORY, lambda n: f"On day {n} she wrote to Person{n} and to her uncle{n}.")
+    written = _sentences_up_to(LONGEST_WRITTEN, lambda n: f"Then Person{n * 9} and uncle{n * 9} wrote back.")
+    terms = [f"his uncle{number * 9}" for number in range(20)]
+
+    result = timed(
+        build_description, written, hashtags=["#Person300", "#uncle9", "#Person9"], profile=STORY_PROFILE, script=script,
+        keep_back=terms,
+    )
+
+    sentences = channel_description._sentences(written)
+    story = channel_description._story_sentences(script)
+    late = range(len(story) // 3, len(story))
+    assert len(story) > 300 and len(sentences) > 100
+    # Asked for, or a person of the script that its first third does not have.
+    assert result["left_out"] == [sentence for number, sentence in enumerate(sentences) if number < 20 or number * 9 in late]
+    assert result["hashtags"] == ["#shorts", "#Person9"]
+    assert "Left out 20 sentences that name what you asked to keep back." in result["notes"]
+    assert "Left out a hashtag you asked to keep back: #uncle9." in result["notes"]
+    assert "Left out a hashtag that tells how the film ends: #Person300." in result["notes"]
 
 
 # --- the faster readers answer as the patterns they replaced did ---

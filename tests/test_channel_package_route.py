@@ -56,9 +56,14 @@ UPLOADS = [
     {"published_at": "2026-12-22T03:40:00Z", "view_count": "90", "title": "A morning one"},
 ]
 NOW = datetime(2026, 12, 30, 9, 0, tzinfo=timezone.utc)
-STORY_NOTE = "Read as a story, not a quote, so this channel's quote tags and #quotes are not used."
-QUOTE_NOTE = "Read as a quote Short, so this channel's quote tags and #quotes are used."
-LONG_NOTE = "This is a long video, so it has no Shorts tags and no #shorts."
+STORY_NOTE = "Read as a story, not a quote, so this channel's own quote tags and #quotes were not added."
+# Said only when the card does show a quote tag or #quotes: they came from somewhere else.
+STORY_NOTE_SHOWN = f"{STORY_NOTE} The ones shown came with the checked package or are your own."
+QUOTE_NOTE = "Read as a quote Short, so this channel's quote tags and #quotes were added where there was room."
+LONG_NOTE = "This is a long video by the length you gave, so no Shorts tags and no #shorts were added."
+LONG_BY_FORMAT_NOTE = ("Read as a long video because of the format you chose (no length was given), "
+                       "so no Shorts tags and no #shorts were added.")
+UNSTATED_NOTE = "No length and no format were given, so this is read as a Short."
 RESEARCH = {
     "youtube_results": [], "entity_signals": [], "top_opportunities": [], "upload_timing": {},
     "thumbnail_intelligence": {}, "keyword_signals": [], "research_queries": [], "research_decision": {},
@@ -123,12 +128,13 @@ def app(tmp_path, monkeypatch):
 def test_every_own_field_of_the_request_reaches_the_channel_package(app):
     body = app.analyze(**OWN_FIELDS)
     pack = body["channel_package"]
-    assert set(pack) == {"profile", "format", "quote", "title", "titles", "origins", "moved_down", "title_notes", "tags", "tags_added",
+    assert set(pack) == {"description_left_out", "profile", "format", "quote", "title", "titles", "origins", "moved_down", "title_notes", "tags", "tags_added",
                          "tag_notes", "description", "hashtags", "description_notes", "timing_ideas", "notes"}
     assert pack["profile"] == {"key": "kind_of_lost", "name": "Kind of Lost", "timezone": "Asia/Kolkata"}
     # No step failed. The script is a story that ends on a quote, and the request says it is a Short.
     assert (pack["format"], pack["quote"]) == ("short", False)
-    assert pack["notes"] == [*KIND_OF_LOST["notes"], STORY_NOTE]
+    # The creator typed "healing quotes", so the card shows a quote tag and the note says whose it is.
+    assert pack["notes"] == [*KIND_OF_LOST["notes"], STORY_NOTE_SHOWN]
 
     # title_ideas: the creator's own titles are there, in their words, ranked first.
     assert pack["origins"][:2] == ["your idea", "your idea"]
@@ -164,18 +170,59 @@ def test_every_own_field_of_the_request_reaches_the_channel_package(app):
     assert FakeYouTube.asked == KIND_OF_LOST["channel_ids"]
 
 
-@pytest.mark.parametrize("fields", [
-    {"video_format": "story", "duration_seconds": 240}, {"video_format": "tutorial"}, {"video_format": "", "duration_seconds": 240},
+@pytest.mark.parametrize("fields, note", [
+    ({"video_format": "story", "duration_seconds": 240}, LONG_NOTE),
+    ({"video_format": "youtube_shorts", "duration_seconds": 240}, LONG_NOTE),   # the stated length decides first
+    ({"video_format": "", "duration_seconds": 240}, LONG_NOTE),
+    ({"video_format": "tutorial"}, LONG_BY_FORMAT_NOTE),
+    ({"video_format": "story"}, LONG_BY_FORMAT_NOTE),
 ])
-def test_a_long_video_gets_no_shorts_labels_from_its_channel(app, fields):
+def test_a_long_video_gets_no_shorts_labels_from_its_channel(app, fields, note):
     pack = app.analyze(**fields, **OWN_FIELDS)["channel_package"]
     assert (pack["format"], pack["quote"]) == ("long", False)
-    assert pack["notes"] == [*KIND_OF_LOST["notes"], LONG_NOTE, STORY_NOTE]
+    assert pack["notes"][:len(KIND_OF_LOST["notes"]) + 1] == [*KIND_OF_LOST["notes"], note]
+    assert pack["notes"][-1] in (STORY_NOTE, STORY_NOTE_SHOWN)
     assert pack["tags"][:2] == ["healing quotes", "self worth"]
     assert not {"yt", "shorts", "emotional shorts"} & set(pack["tags"])
     assert "#shorts" not in pack["hashtags"] and "#shorts" not in pack["description"].lower()
     assert pack["hashtags"][0] == "#lettinggo" and "#quotes" not in pack["hashtags"]
     assert "Your own hashtag comes first." in pack["description_notes"]
+
+
+@pytest.mark.parametrize("fields, note", [
+    ({"video_format": "story", "duration_seconds": 25}, None),    # a 25-second "story" is a Short
+    ({"video_format": "story", "duration_seconds": 45}, None),
+    ({"video_format": "youtube_shorts"}, None),
+    ({"video_format": ""}, UNSTATED_NOTE),                         # nothing said: a Short, and the card says so
+    ({"video_format": "auto"}, UNSTATED_NOTE),
+])
+def test_a_short_keeps_its_labels_however_little_the_request_says(app, fields, note):
+    pack = app.analyze(**fields)["channel_package"]
+    assert pack["format"] == "short"
+    assert (note in pack["notes"]) if note else not {UNSTATED_NOTE, LONG_NOTE, LONG_BY_FORMAT_NOTE} & set(pack["notes"])
+    assert pack["tags"][-2:] == ["yt", "shorts"] and pack["hashtags"][0] == "#shorts"
+
+
+def test_what_is_kept_back_reaches_the_card_and_the_writers_constraints(app):
+    seen = {}
+    real_brief = routes.build_creator_brief
+
+    def spy(**fields):
+        seen["constraints"] = fields.get("content_constraints")
+        return real_brief(**fields)
+
+    # Without a typed quote the written description is made of the script's sentences.
+    with patch.object(routes, "build_creator_brief", side_effect=spy):
+        pack = app.analyze(keep_back="the tea, old name", exact_quote="")["channel_package"]
+    assert seen["constraints"].startswith("Do not name or describe: tea, old name.")
+    assert pack["description_left_out"] == ["Your phone lights up with an old name.",
+                                            "Tonight you let it ring and finish your tea."]
+    for sentence in pack["description_left_out"]:
+        assert sentence not in pack["description"]
+    assert "Left out 2 sentences that name what you asked to keep back." in pack["description_notes"]
+    assert {"title": "Your phone lights up with an old name 💔", "reason": "names what you asked to keep back"} in pack["moved_down"]
+    # Without it nothing is left out of this story (it is too short to have an ending to guard).
+    assert app.analyze(exact_quote="")["channel_package"]["description_left_out"] == []
 
 
 def test_a_quote_short_is_read_as_a_quote(app):

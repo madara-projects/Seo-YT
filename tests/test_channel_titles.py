@@ -589,3 +589,40 @@ def test_kind_of_lost_titles_get_no_fireworks_from_a_midnight_in_the_script():
     # The fact channel still reads the script: its emoji is the animal the video is about.
     assert style_titles(["How does a dad keep his egg warm?"], profile=THERLA_BRO,
                         script="The emperor penguin stands for two months.")["title"].endswith("🐧")
+
+
+# --- what the creator asked to keep back ---
+
+def test_a_title_that_names_what_was_kept_back_is_moved_down_with_its_own_reason():
+    titles = ["Meera took twenty-two days to notice", "Who writes to you first?", "The month my phone stayed dark"]
+    result = style_titles(titles, profile=LOST, keep_back=["Meera", "mother"])
+    assert result["titles"][-1].startswith("Meera took twenty-two days")
+    assert result["title"].startswith("Who writes to you first")
+    assert result["moved_down"] == [{"title": result["titles"][-1], "reason": channel_titles.KEPT_BACK_REASON}]
+    assert style_titles(titles, profile=LOST)["moved_down"] == []
+
+
+def test_the_creators_own_idea_is_moved_down_too_and_keeps_its_words():
+    result = style_titles(["Who writes to you first?"], profile=LOST, own_ideas=["My mother wrote every morning"],
+                          keep_back=["his mother"])
+    assert result["titles"] == ["Who writes to you first? 💔", "My mother wrote every morning 💔"]
+    assert result["origins"] == ["the tool", "your idea"]
+    assert result["moved_down"][0]["reason"] == "names what you asked to keep back"
+
+
+def test_the_closing_line_keeps_its_own_reason_beside_a_kept_back_name():
+    result = style_titles([QUOTE, "Kabir sent a photo", "A quiet room"], profile=LOST, exact_quote=QUOTE, keep_back=["Kabir"])
+    reasons = {row["title"].split()[0]: row["reason"] for row in result["moved_down"]}
+    assert reasons == {"Peace": channel_titles.SPOILER_REASON, "Kabir": channel_titles.KEPT_BACK_REASON}
+    assert result["title"].startswith("A quiet room")
+
+
+def test_when_every_title_names_it_the_note_says_so():
+    result = style_titles(["Kabir sent a photo", "What Kabir knew"], profile=LOST, keep_back=["Kabir"])
+    assert result["notes"] == [
+        "Every title gives the ending away or names what you asked to keep back. Write one that does neither."]
+    only_long = style_titles(["Kabir sent a photo", "A title that is much too long for this channel, by any count at all"],
+                             profile=LOST, keep_back=["Kabir"])
+    assert only_long["notes"] == [
+        "The only titles within 50 characters give the ending away or name what you asked to keep back, "
+        "so a longer one is first."]

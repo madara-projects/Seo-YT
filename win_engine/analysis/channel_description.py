@@ -3,9 +3,11 @@
 The writer and the quality gate decide what a description may say; this module
 only puts that text, and the creator's own facts, sources and credits, into the
 shape the channel uploads: lead, body, sources, hashtags, credits. It never
-writes a sentence of its own. It leaves text out in three cases only: a sentence
-said twice, a body too long for YouTube, and, for a channel that asks for it, a
-writer's sentence that tells how a story ends (``_without_the_ending``).
+writes a sentence of its own. It leaves text out in four cases only: a sentence
+said twice, a body too long for YouTube, a writer's sentence that names what the
+creator asked to keep back, and, for a channel that asks for it, a writer's
+sentence that tells how a story ends (``_Ending``). Every sentence left out for
+one of the last two reasons is handed back, so the creator can see it.
 Pure and deterministic: no network, no files.
 """
 
@@ -14,7 +16,7 @@ from __future__ import annotations
 import re
 import unicodedata
 from bisect import bisect_left, bisect_right
-from typing import Any
+from typing import Any, Sequence
 
 MAX_DESCRIPTION_LENGTH = 4900
 DEFAULT_HASHTAG_COUNT = 3
@@ -30,19 +32,27 @@ LONGEST_HASHTAG = 18
 # A lead sentence with this share of its words in one fact sentence says the same thing.
 NEAR_REPEAT_SHARE = 0.8
 
-# Keeping a story's ending back (see ``_without_the_ending``).
+# Keeping a story's ending back (see ``_Ending``).
 # A script with fewer sentences than this has no ending that can be told apart from the rest.
 STORY_FEWEST_SENTENCES = 6
+# Somebody the first third of the script's sentences never speaks of is a person the film keeps back.
+PEOPLE_SHARE = 3
 # The ending is the last quarter of the script's sentences, and never fewer than two.
 ENDING_SHARE = 4
 ENDING_FEWEST_SENTENCES = 2
 # A word shorter than this says too little to give an ending away; a name may be shorter ("Raj").
 ENDING_WORD_LENGTH = 4
 NAME_LENGTH = 2
+# A word the script has only as the first word of sentences is somebody when it opens this many of them.
+NAME_OPENINGS = 2
 # This many different words that only the ending uses, in one sentence, tell the ending.
 ENDING_WORDS_THAT_TELL = 2
 # A sentence of the ending with fewer words than this ("She smiled.") may be said again.
 ENDING_REPEAT_WORDS = 3
+
+# What the creator asked to keep back (``keep_back``): this many terms are read, each of at least this many letters.
+KEEP_BACK_MOST = 20
+KEEP_BACK_LETTERS = 2
 
 # How many neighbouring sentences are compared as one.
 _LONGEST_RUN = 8
@@ -94,18 +104,21 @@ def build_description(
     credits: str = "",
     short: bool = True,
     quote: bool = False,
+    keep_back: Sequence[str] = (),
 ) -> dict:
     """Arrange already-approved text into the channel's upload-ready description. Writes no new claims.
 
     ``description`` is the writer's text. ``exact_quote``, ``viewer_line`` (who the film is for),
     ``facts``, ``sources`` and ``credits`` are the creator's own words and are never judged or cut
     for what they say. ``script`` gives the opening when nothing else does, and shows the guard
-    below where the ending is.
+    below who appears late and where the ending is.
 
     ``short`` says whether the video is a Short. A long video (``short=False``) gets no "#shorts":
     it is not put first, and it is not kept when it arrives among the package's hashtags, the
     description's or the creator's own (theirs is left out with a note). The same goes for the other
-    Shorts labels in ``SHORTS_LABELS``. Every place of the line is then free for other hashtags.
+    Shorts labels in ``SHORTS_LABELS``, and for a hashtag of the package or the description that ends
+    in "shorts" ("#emotionalshorts"; "#shortfilm" and "#shortstory" stay). Every place of the line is
+    then free for other hashtags.
 
     ``quote`` says whether the video is a quote, not a story.
 
@@ -120,31 +133,61 @@ def build_description(
     * ``sources_label``: the word before the sources.
     * ``keep_ending_back``: the channel's stories must not have their ending told here.
 
-    Keeping the ending back. Only when ``keep_ending_back`` is set, ``quote`` is false and the
-    script has at least ``STORY_FEWEST_SENTENCES`` sentences, the writer's sentences that tell the
-    ending are left out, with one note that says how many. The ending is the last quarter of the
-    script's sentences (at least two). A writer's sentence tells it when it
+    What the creator asked to keep back. ``keep_back`` holds words or names the description must
+    not name ("his mother", "Kabir", "the call"). It works for every channel, every format, a quote
+    or a story, and any script. A sentence of the writer's text that has one of the terms is left
+    out. A term is found as whole words, whatever the case; a plain plural and "'s" count
+    ("mothers", "Kabir's"); a term of several words must stand as that run of words; a leading
+    "his", "her", "my", "the", "a", "an", "their", "our" or "your" in a term is not compared, so
+    "his mother" also finds "my mother" and "mother". A hashtag of the package or the description
+    that is a term written as one word ("#kabir", "#schoolfriend") is left out too. Empty terms and
+    terms of fewer than ``KEEP_BACK_LETTERS`` letters are not read, and no more than
+    ``KEEP_BACK_MOST`` terms are. One item may hold several terms with commas between them. Only
+    these words are compared: "his mum" is not "his mother".
 
-    * names somebody only the ending names: a word the earlier sentences never use that the ending
-      writes with a capital inside a sentence ("Kabir"), or a family word the earlier sentences never
-      use ("mother"); or
-    * uses two or more different words that only the ending uses (words of at least
+    Keeping the ending back. Only when ``keep_ending_back`` is set, ``quote`` is false and the
+    script has at least ``STORY_FEWEST_SENTENCES`` sentences, the writer's sentences that tell how
+    the story ends are left out. A writer's sentence does when it
+
+    * names somebody the film keeps back. That is a family word ("mother", "uncle"; see
+      ``_FAMILY_WORDS``) or a name that no sentence of the script's first third uses and a later
+      sentence does. A family word counts however it is written. A name is a word the later
+      sentences write with a capital letter, and it counts only when the writer's sentence writes
+      it with a capital too: "a new story" does not name the "New Year" of the film
+      (``_Ending`` has the exact rule); or
+    * uses two or more different words that only the ending uses. The ending is the last quarter
+      of the script's sentences (at least two). The words must have at least
       ``ENDING_WORD_LENGTH`` letters; "the", "because" and the like do not count, and a plain
-      plural is the same word as its singular); or
+      plural is the same word as its singular; or
     * says a sentence of the ending again (one of at least ``ENDING_REPEAT_WORDS`` words that the
       earlier sentences do not say).
 
-    This compares words and understands nothing. It cannot notice an ending told only in words
-    the film already used earlier, or told in other words ("his mum" for "his mother"). It can
-    leave out a harmless sentence that happens to share two words with the ending, such as a
-    "follow for more" line the film itself ends with. A capital inside a sentence is all it knows
-    of a name, so a place or a festival first heard in the ending counts as one, and a language
-    without capital letters has no names it can see. It reads only the writer's text: the
-    creator's quote, ``viewer_line``, ``facts``, ``sources`` and ``credits`` are kept as written
-    even when they name the ending, hashtags are not read, and the opening taken from the
-    script's first two sentences needs no reading.
+    A hashtag of the package or the description that is such a family word or name ("#mother",
+    "#kabir") is left out as well.
 
-    Returns ``{"description", "hashtags", "notes"}``; the notes are short sentences for the creator.
+    This compares words. It does not understand the story. It cannot notice an ending told in
+    other words ("his mum" for "his mother", "the woman who raised him"), or told only in words the
+    film already used early. It can leave out a harmless sentence: one that speaks of a person the
+    film brings in after its first third although that person is no secret, or one that shares
+    two words with the ending, such as a "follow for more" line the film itself ends with. A capital
+    letter is all it knows of a name, so a place or a festival first heard after the first third
+    ("Christmas") counts as one when the writer names it too. Where the script writes no capital
+    letters (a name typed small, or a script in Tamil or Hindi) there are no names: only the family
+    words, which are English, the two-word rule and the repeated sentence work. A script typed all
+    in small letters is not even cut into sentences, so nothing is kept back from it. That is why
+    every sentence left out is handed back in ``left_out``, and why ``keep_back`` exists: there the
+    creator says what the secret is.
+
+    Both checks read only the writer's text. The creator's quote, ``viewer_line``, ``facts``,
+    ``sources`` and ``credits`` are kept as written even when they name the ending or a term, and
+    so are the hashtags the creator typed at the end of their line and the channel's standing
+    hashtags. A sentence of the writer that only says one of the creator's lines again is not
+    counted as left out. When nothing else gives an opening, the script's first two sentences do;
+    one of them that names a ``keep_back`` term is not used.
+
+    Returns ``{"description", "hashtags", "notes", "left_out"}``. The notes are short sentences for
+    the creator. ``left_out`` is the list of the writer's sentences left out for one of the two
+    reasons above, as they were written and in the order they stood; it is empty when there were none.
     """
 
     settings = (profile or {}).get("description") or {}
@@ -163,24 +206,37 @@ def build_description(
         if not exact:
             notes.append("No exact quote was given, so the description starts with its opening line.")
 
+    asked = _asked_terms(keep_back)
     story: list[str] | None = None
-    if text and settings.get("keep_ending_back") and not quote:
+    ending: _Ending | None = None
+    if settings.get("keep_ending_back") and not quote:
         story = _story_sentences(script)
         if len(story) >= STORY_FEWEST_SENTENCES:
-            # What the creator wrote stays, also where the writer says it again.
-            text, left_out = _without_the_ending(text, story, (lead, viewer_line, facts))
-            if left_out:
-                # The paragraph that now opens the text may bring a stray emoji of its own.
-                text = _LEADING_EMOJI_RE.sub("", text)
+            ending = _Ending(story)
+
+    left_out: list[str] = []
+    if text and (asked or ending is not None):
+        # What the creator wrote stays, also where the writer says it again.
+        text, dropped = _without_what_is_kept_back(text, ending, asked, (lead, viewer_line, facts))
+        if dropped:
+            # The paragraph that now opens the text may bring a stray emoji of its own.
+            text = _LEADING_EMOJI_RE.sub("", text)
+            left_out = [sentence for sentence, _ in dropped]
+            told = sum(reason == _TELLS_THE_ENDING for _, reason in dropped)
+            named = len(dropped) - told
+            if told:
+                notes.append(f"Left out {told} sentence{' that tells' if told == 1 else 's that tell'} how the film ends.")
+            if named:
                 notes.append(
-                    f"Left out {left_out} sentence{' that tells' if left_out == 1 else 's that tell'} how the film ends."
+                    f"Left out {named} sentence{' that names' if named == 1 else 's that name'} what you asked to keep back."
                 )
 
     rest = text
     if not lead:
         lead, _, rest = text.partition("\n\n")
     if not lead:
-        lead = " ".join((_story_sentences(script) if story is None else story)[:2])
+        opening = (_story_sentences(script) if story is None else story)[:2]
+        lead = " ".join(sentence for sentence in opening if not _names_asked(sentence, asked))
 
     body = _without_repeats(rest, (lead, facts))
     if lead != exact:
@@ -192,24 +248,27 @@ def build_description(
     sources_block = _sources_block(sources, settings.get("sources_label"))
     if not any((lead, body, sources_block, credits, own_hashtags)) and not _normalised_hashtags(hashtags):
         notes.append("There was no text to arrange, so the description is empty.")
-        return {"description": "", "hashtags": [], "notes": notes}
+        return {"description": "", "hashtags": [], "notes": notes, "left_out": left_out}
     if not lead:
         notes.append("No opening text was given, so the description has no lead line.")
 
-    tags = _hashtag_line(own_hashtags, hashtags, found_hashtags, settings, notes, short=bool(short), quote=bool(quote))
-    ending = _join(sources_block, " ".join(tags), credits)
+    tags = _hashtag_line(
+        own_hashtags, hashtags, found_hashtags, settings, notes, short=bool(short), quote=bool(quote),
+        asked=_as_hashtags(asked), people=ending.people if ending is not None else frozenset(),
+    )
+    closing = _join(sources_block, " ".join(tags), credits)
 
-    room = MAX_DESCRIPTION_LENGTH - len(_join(lead, ending)) - len("\n\n")
-    if body and len(_join(lead, body, ending)) > MAX_DESCRIPTION_LENGTH:
+    room = MAX_DESCRIPTION_LENGTH - len(_join(lead, closing)) - len("\n\n")
+    if body and len(_join(lead, body, closing)) > MAX_DESCRIPTION_LENGTH:
         body = _shorten(body, room)
         notes.append(f"The body was shortened to keep the description within {MAX_DESCRIPTION_LENGTH:,} characters.")
-    result = _join(lead, body, ending)
+    result = _join(lead, body, closing)
     if len(result) > MAX_DESCRIPTION_LENGTH:
         notes.append(
             f"The description is still over {MAX_DESCRIPTION_LENGTH:,} characters: "
             "the lead, sources, hashtags and credits are never cut."
         )
-    return {"description": result, "hashtags": tags, "notes": notes}
+    return {"description": result, "hashtags": tags, "notes": notes, "left_out": left_out}
 
 
 def _clean(value: Any) -> str:
@@ -321,12 +380,18 @@ def _take_ending_hashtags(line: str) -> tuple[str, list[str]]:
 
 def _hashtag_line(
     own: list[str], hashtags: Any, found: list[str], settings: dict, notes: list[str],
-    *, short: bool = True, quote: bool = False,
+    *, short: bool = True, quote: bool = False, asked: frozenset[str] = frozenset(), people: frozenset[str] = frozenset(),
 ) -> list[str]:
     """The hashtags of the line, in order; what was left out and why goes to ``notes``.
 
-    A long video (``short`` false) never gets a Shorts label, wherever it came from. The channel's
-    ``standing_hashtags_quote`` are used only for a quote, and come before its ``standing_hashtags``.
+    A long video (``short`` false) never gets a Shorts label, wherever it came from, and no hashtag of
+    the package or the description that ends in "shorts". The channel's ``standing_hashtags_quote``
+    are used only for a quote, and come before its ``standing_hashtags``.
+
+    ``asked`` (what the creator asked to keep back, each term as one word) and ``people`` (the family
+    words and names a story keeps back) take a hashtag of the package or the description out of the
+    line, with a note that names it. A plural is its singular here too ("#mothers"). The creator's own
+    hashtags and the channel's standing ones are never judged.
     """
 
     try:
@@ -335,8 +400,23 @@ def _hashtag_line(
         wanted = DEFAULT_HASHTAG_COUNT
     # The creator's own come first and are never judged. The app's follow; the description's, then the
     # channel's standing ones, only fill places left empty.
-    arrived = [*_normalised_hashtags(hashtags), *found]
     chosen = {tag.casefold() for tag in own}
+    arrived: list[str] = []
+    kept_back: dict[str, tuple[str, str]] = {}
+    for tag in [*_normalised_hashtags(hashtags), *found]:
+        folded = tag.casefold()
+        if folded not in chosen:
+            if not short and folded.endswith("shorts"):
+                continue
+            word = "".join(_key(tag).split())
+            reason = (
+                _NAMES_WHAT_WAS_ASKED if word in asked or _stem(word) in asked
+                else _TELLS_THE_ENDING if _stem(word) in people else ""
+            )
+            if reason:
+                kept_back.setdefault(folded, (tag, reason))
+                continue
+        arrived.append(tag)
     made_up = {
         tag.casefold(): tag for tag in reversed(arrived) if _is_made_up(tag) and tag.casefold() not in chosen
     }
@@ -352,6 +432,11 @@ def _hashtag_line(
         tags.insert(0, SHORTS_HASHTAG)
     tags = tags[:wanted]
     notes.extend(_own_hashtag_notes(own, tags, wanted, shorts_first, short))
+    notes.extend(
+        f"Left out a hashtag you asked to keep back: {tag}." if reason == _NAMES_WHAT_WAS_ASKED
+        else f"Left out a hashtag that tells how the film ends: {tag}."
+        for tag, reason in kept_back.values()
+    )
     notes.extend(f"Left out a made-up hashtag: {tag}." for tag in reversed(made_up.values()))
     if len(tags) < wanted:
         notes.append(f"Only {len(tags)} of the {wanted} hashtags this channel uses were available.")
@@ -517,34 +602,39 @@ def _without_repeats(text: str, already: tuple[str, ...]) -> str:
     return _without_sentences(text, set().union(*(_runs(_sentences(item)) for item in already)))[0]
 
 
-def _without_sentences(text: str, said: set[str], tells: Any = None) -> tuple[str, int]:
-    """The text without the sentences whose words are in ``said``, and how many sentences were left out.
+def _without_sentences(text: str, said: set[str], why: Any = None) -> tuple[str, list[tuple[str, str]]]:
+    """The text without the sentences whose words are in ``said``, and each sentence left out with the reason.
 
     ``said`` holds keys as ``_runs`` makes them, so sentences punctuated differently still match.
-    ``tells(sentence, key)``, when given, names further single sentences to leave out. Lines and
-    paragraphs stay as they were; a paragraph nothing is taken from is not touched at all.
+    ``why(sentence, key, repeated)``, when given, is asked about every sentence: ``repeated`` says
+    whether ``said`` already takes it out, and the answer is the reason to leave it out, or "" to
+    keep it (a repeated sentence goes in any case). The sentences left out come back in the order
+    they stood. Lines and paragraphs stay as they were; a paragraph nothing is taken from is not
+    touched at all.
     """
 
     paragraphs = []
-    left_out = 0
+    left_out: list[tuple[str, str]] = []
     for paragraph in text.split("\n\n"):
         lines = [_sentences(line) for line in paragraph.split("\n")]
         flat = [(row, sentence) for row, line in enumerate(lines) for sentence in line]
         keys = [_key(sentence) for _, sentence in flat]
-        dropped: set[int] = set()
+        dropped: dict[int, str] = {}
         start = 0
         while start < len(flat):
             for end in range(min(start + _LONGEST_RUN, len(flat)), start, -1):
                 if " ".join(filter(None, keys[start:end])) in said:
-                    dropped.update(range(start, end))
+                    for index in range(start, end):
+                        dropped[index] = (why(flat[index][1], keys[index], True) if why is not None else "") or _SAID_AGAIN
                     start = end
                     break
             else:
-                if tells is not None and tells(flat[start][1], keys[start]):
-                    dropped.add(start)
+                reason = why(flat[start][1], keys[start], False) if why is not None else ""
+                if reason:
+                    dropped[start] = reason
                 start += 1
         if dropped:
-            left_out += len(dropped)
+            left_out.extend((flat[index][1], dropped[index]) for index in sorted(dropped))
             kept: list[list[str]] = [[] for _ in lines]
             for index, (row, sentence) in enumerate(flat):
                 if index not in dropped:
@@ -582,7 +672,12 @@ def _shorten(body: str, room: int) -> str:
     return body[: fitting[-1]].rstrip() if fitting else ""
 
 
-# --- Keeping a story's ending back ----------------------------------------
+# --- Keeping back what the creator asked, and a story's ending -----------
+
+# Why a sentence or a hashtag was left out.
+_SAID_AGAIN = "said again"
+_TELLS_THE_ENDING = "tells the ending"
+_NAMES_WHAT_WAS_ASKED = "names what was asked"
 
 
 def _stem(word: str) -> str:
@@ -610,10 +705,10 @@ youll your youre yours yourself youve
 monday tuesday wednesday thursday friday saturday sunday january february march april june july august september
 october november december mr mrs ms dr sir madam
 """.split())
-# Somebody the earlier sentences never speak of and the ending does is a person who appears only at the end.
+# Somebody the first third of a story never speaks of and a later part does is a person the film keeps back.
 _FAMILY_WORDS = frozenset(_stem(word) for word in """
-mother mom mum mommy mummy mama amma maa father dad daddy papa appa parent brother sister wife husband son daughter
-grandmother grandma grandfather grandpa
+mother mom mum mommy mummy mama amma maa father dad daddy papa appa parent parents brother sister wife husband
+son daughter grandmother grandma grandfather grandpa grandson granddaughter uncle aunt aunty cousin niece nephew
 """.split())
 
 _APOSTROPHES = "'’‘`"
@@ -628,8 +723,8 @@ def _marked_words(sentence: str) -> list[tuple[str, str]]:
     """Each word of a sentence as the comparison reads it, with what its capital says.
 
     "inside": a capital where only a name has one. "start": a capital where any word has one (the
-    first word of the sentence or of a speech, or after a colon or a dash). "": no capital, or the
-    whole word in capitals, which is loud and not a name. The sentence is read once.
+    first word of the sentence or of a speech, or after a colon or a dash). "loud": the whole word
+    in capitals, which says nothing about a name. "": no capital. The sentence is read once.
     """
 
     marked: list[tuple[str, str]] = []
@@ -650,10 +745,14 @@ def _marked_words(sentence: str) -> list[tuple[str, str]]:
                 character if _is_tag_character(character) else "" if character in _APOSTROPHES else " " for character in core
             ).split()
         for index, word in enumerate(words):
-            capital = word[0].isupper() and not (len(word) > 1 and word.isupper())
-            # A quote or bracket before the word opens a speech, as the start of the sentence does.
-            opens = index == 0 and (fresh or first > 0)
-            marked.append((_stem(word.casefold()), ("start" if opens else "inside") if capital else ""))
+            if len(word) > 1 and word.isupper():
+                mark = "loud"
+            elif word[0].isupper():
+                # A quote or bracket before the word opens a speech, as the start of the sentence does.
+                mark = "start" if index == 0 and (fresh or first > 0) else "inside"
+            else:
+                mark = ""
+            marked.append((_stem(word.casefold()), mark))
         tail = chunk[last:].rstrip(_CLOSING_MARKS)
         # "Dr." and "J." end no sentence: the name after them is a name.
         fresh = (
@@ -663,55 +762,170 @@ def _marked_words(sentence: str) -> list[tuple[str, str]]:
     return marked
 
 
-def _without_the_ending(text: str, story: list[str], own: tuple[str, ...]) -> tuple[str, int]:
-    """The writer's text without the sentences that tell how the story ends, and how many those were.
+class _Ending:
+    """What a story keeps back, read once from the sentences of its script.
 
-    ``story`` is the script's sentences; its last quarter (at least two sentences) is the ending.
-    A sentence of ``text`` is left out when it
+    People. The first third of the sentences (``PEOPLE_SHARE``) is where a story sets out who it is
+    about. A person is kept back when no sentence of that first third uses the word and a later
+    sentence does, and the word is
 
-    * holds a name of the ending: a word the earlier sentences never use that the ending writes with a
-      capital inside a sentence, or a family word the earlier sentences never use. A word the ending
-      writes with a capital only where any word has one ('"Kabir?" she said.') is a name when the
-      writer's sentence has it with a capital inside; or
-    * holds ``ENDING_WORDS_THAT_TELL`` or more different words that only the ending uses, each of at
-      least ``ENDING_WORD_LENGTH`` letters and not one of the common words; or
-    * says again a sentence of the ending of at least ``ENDING_REPEAT_WORDS`` words that the earlier
-      sentences do not say.
+    * a family word (``_FAMILY_WORDS``). It counts in a writer's sentence however it is written; or
+    * a name: a word of at least ``NAME_LENGTH`` letters, not one of the common words, that the later
+      sentences write with a capital letter. A name counts in a writer's sentence only when that
+      sentence writes it with a capital letter too, so "a new story" does not name the "New Year" the
+      film ends on. How sure the script is decides which capital is enough:
 
-    A sentence that ``own`` (the creator's own lines) says is never left out here. It is a comparison
-    of words: an ending told in words the story used earlier, or in other words, passes. Every text is
-    read once.
+      - The later sentences write the word with a capital inside a sentence ("It was Kabir.") and
+        never in lower case: any capital in the writer's sentence counts, also the first word
+        ("Kabir comes back.") and the word shouted ("KABIR IS BACK.").
+      - They write it with a capital inside a sentence and also in lower case ("Happy New Year",
+        "a new phone"): only a capital inside the writer's sentence counts.
+      - They have it only as the first word of sentences or speeches ("Arjun was ill."), where any
+        word has a capital: a capital inside the writer's sentence counts ("It was Arjun."). As the
+        first word of the writer's sentence it counts only when the word opens at least
+        ``NAME_OPENINGS`` of the later sentences ("Arjun had been ill. Arjun never told anybody."):
+        somebody a story is about is named again, and a word that opens one sentence ("Peace is not
+        when they stop calling.") is mostly no name.
+
+    The ending. The last quarter of the sentences (``ENDING_SHARE``, at least
+    ``ENDING_FEWEST_SENTENCES``). A writer's sentence tells it when it holds
+    ``ENDING_WORDS_THAT_TELL`` or more different words that only the ending uses, each of at least
+    ``ENDING_WORD_LENGTH`` letters and not one of the common words, or when it says again a sentence
+    of the ending of at least ``ENDING_REPEAT_WORDS`` words that the earlier sentences do not say
+    (``said`` holds those sentences as ``_runs`` keys).
+
+    It is a comparison of words: an ending told in other words, or in words the story used early,
+    passes. Where the script writes no capital letters there are no names, and only the family words,
+    the two words of the ending and the repeated sentence are found.
     """
 
-    count = max(ENDING_FEWEST_SENTENCES, -(-len(story) // ENDING_SHARE))
-    earlier, ending = story[:-count], story[-count:]
+    def __init__(self, story: list[str]) -> None:
+        marked = [_marked_words(sentence) for sentence in story]
 
-    known = {word for sentence in earlier for word, _ in _marked_words(sentence)}
-    marks: dict[str, set[str]] = {}
-    for sentence in ending:
-        for word, mark in _marked_words(sentence):
-            if word not in known and word not in _COMMON_WORDS:
-                marks.setdefault(word, set()).add(mark)
-    names = {
-        word for word, seen in marks.items() if len(word) >= NAME_LENGTH and ("inside" in seen or word in _FAMILY_WORDS)
-    }
-    perhaps_names = {word for word, seen in marks.items() if len(word) >= NAME_LENGTH and seen == {"start"}} - names
-    only_ending = {word for word in marks if len(word) >= ENDING_WORD_LENGTH} | names
+        third = len(story) // PEOPLE_SHARE
+        early = {word for sentence in marked[:third] for word, _ in sentence}
+        written: dict[str, set[str]] = {}
+        opens: dict[str, int] = {}
+        for sentence in marked[third:]:
+            for word, mark in sentence:
+                if word not in early and word not in _COMMON_WORDS:
+                    written.setdefault(word, set()).add("" if mark == "loud" else mark)
+                    if mark == "start":
+                        opens[word] = opens.get(word, 0) + 1
+        self.family = frozenset(word for word in written if word in _FAMILY_WORDS)
+        names = {word: marks for word, marks in written.items() if len(word) >= NAME_LENGTH and word not in _FAMILY_WORDS}
+        # Names for any capital in the writer's sentence, for a capital inside it, and for one as its first word.
+        self.names = frozenset(word for word, marks in names.items() if "inside" in marks and "" not in marks)
+        self.names_inside = frozenset(
+            word for word, marks in names.items() if marks == {"start"} or ("inside" in marks and "" in marks)
+        )
+        self.names_opening = frozenset(
+            word for word, marks in names.items() if marks == {"start"} and opens[word] >= NAME_OPENINGS
+        )
+        # A hashtag has no capital to go by: only the words that are surely somebody.
+        self.people = self.family | self.names
 
-    mine = set().union(*(_runs(_sentences(item)) for item in own))
-    said = {
-        key for key in _runs(ending) - _runs(earlier) - mine if key.count(" ") >= ENDING_REPEAT_WORDS - 1
-    }
+        count = max(ENDING_FEWEST_SENTENCES, -(-len(story) // ENDING_SHARE))
+        known = {word for sentence in marked[:-count] for word, _ in sentence}
+        self.only_ending = frozenset(
+            word for sentence in marked[-count:] for word, _ in sentence
+            if len(word) >= ENDING_WORD_LENGTH and word not in known and word not in _COMMON_WORDS
+        )
+        self.said = {
+            key for key in _runs(story[-count:]) - _runs(story[:-count]) if key.count(" ") >= ENDING_REPEAT_WORDS - 1
+        }
 
-    def tells(sentence: str, key: str) -> bool:
-        if key in mine:
-            return False
+    def tells(self, sentence: str) -> bool:
+        """Whether a writer's sentence names a person kept back or holds enough words of the ending."""
+
         found: set[str] = set()
         for word, mark in _marked_words(sentence):
-            if word in names or (mark == "inside" and word in perhaps_names):
+            if word in self.family:
                 return True
-            if word in only_ending:
+            if mark and (
+                word in self.names
+                or (mark == "inside" and word in self.names_inside)
+                or (mark == "start" and word in self.names_opening)
+            ):
+                return True
+            if word in self.only_ending:
                 found.add(word)
         return len(found) >= ENDING_WORDS_THAT_TELL
 
-    return _without_sentences(text, said, tells)
+
+# A term the creator asked to keep back is compared without these at its start: "his mother" is "my mother".
+_LEADING_WORDS = frozenset("his her my the a an their our your".split())
+_TERM_BREAK_RE = re.compile(r"[,;\n]")
+
+
+def _plain_words(text: str) -> list[str]:
+    """The words of a text as terms are compared: no case, "Kabir's" as "Kabir", a plain plural as its singular."""
+
+    return [_stem(word) for word in _key(_POSSESSIVE_RE.sub("", text)).split()]
+
+
+def _asked_terms(keep_back: Any) -> list[str]:
+    """What the creator asked to keep back: each term once, the first ``KEEP_BACK_MOST`` of them.
+
+    A term comes back as its plain words with a space before, between and after them
+    (" school friend "), so that looking for it in a sentence written the same way finds whole
+    words only, and is one search however long the term is. A leading "his", "the" and the like is
+    taken off while another word follows it. One item may hold several terms with commas,
+    semicolons or line breaks between them.
+    """
+
+    items = [keep_back] if isinstance(keep_back, str) else list(keep_back or ())
+    terms: dict[str, None] = {}
+    for item in items:
+        for piece in _TERM_BREAK_RE.split(str(item or "")):
+            words = _plain_words(piece)
+            start = 0
+            while start < len(words) - 1 and words[start] in _LEADING_WORDS:
+                start += 1
+            words = words[start:]
+            if sum(map(len, words)) >= KEEP_BACK_LETTERS:
+                terms.setdefault(f" {' '.join(words)} ")
+                if len(terms) == KEEP_BACK_MOST:
+                    return list(terms)
+    return list(terms)
+
+
+def _names_asked(sentence: str, asked: list[str]) -> bool:
+    """Whether the sentence has one of the terms as whole words standing together."""
+
+    if not asked:
+        return False
+    words = f" {' '.join(_plain_words(sentence))} "
+    return any(term in words for term in asked)
+
+
+def _as_hashtags(asked: list[str]) -> frozenset[str]:
+    """Each term as the one word a hashtag would make of it ("school friend" as "schoolfriend")."""
+
+    return frozenset(term.replace(" ", "") for term in asked)
+
+
+def _without_what_is_kept_back(
+    text: str, ending: _Ending | None, asked: list[str], own: tuple[str, ...],
+) -> tuple[str, list[tuple[str, str]]]:
+    """The writer's text without the sentences that are kept back, and each of those with the reason.
+
+    A sentence that names a term of ``asked`` is left out for that reason, also when it tells the
+    ending too. With ``ending`` given, a sentence that tells how the story ends is left out
+    (``_Ending``). A sentence that ``own`` (the creator's own lines) says is never left out for what
+    it names: it is the creator's, and it stays in the description in any case. Every text is read once.
+    """
+
+    mine = set().union(*(_runs(_sentences(item)) for item in own))
+    said = ending.said - mine if ending is not None else set()
+
+    def why(sentence: str, key: str, repeated: bool) -> str:
+        if key not in mine and _names_asked(sentence, asked):
+            return _NAMES_WHAT_WAS_ASKED
+        if repeated:
+            return _TELLS_THE_ENDING
+        if ending is None or key in mine:
+            return ""
+        return _TELLS_THE_ENDING if ending.tells(sentence) else ""
+
+    return _without_sentences(text, said, why)

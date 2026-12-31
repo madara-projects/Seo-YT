@@ -270,6 +270,36 @@ def is_short_video(script: Any = "", creator_brief: dict[str, Any] | None = None
     return looks_like_standalone_quote(source, brief.get("visual_requirements"))
 
 
+def stated_format(brief: dict[str, Any]) -> str:
+    """The format the creator chose, as a key, else "".
+
+    A brief built from a request that names no format holds a guessed one
+    ("talking_head" for any script); a guess is not a statement.
+    """
+
+    if not isinstance(brief, dict):
+        return ""
+    provenance = brief.get("field_provenance")
+    noted = provenance.get("video_format") if isinstance(provenance, dict) else None
+    source = noted.get("source") if isinstance(noted, dict) else None
+    return format_key(brief.get("video_format")) if source in (None, "creator_supplied") else ""
+
+
+def is_known_long_video(creator_brief: dict[str, Any] | None) -> bool:
+    """Whether the creator said the video is long: a stated length over three minutes, else a long-form format.
+
+    The stated length is read first here: a 25-second video sent as a "story"
+    is not known to be long. With neither a length nor a chosen format the
+    answer is False, because nothing was said.
+    """
+
+    brief = creator_brief if isinstance(creator_brief, dict) else {}
+    seconds = stated_duration(brief)
+    if seconds is not None:
+        return seconds > SHORTS_MAX_SECONDS
+    return stated_format(brief) in _LONG_FORM_FORMATS
+
+
 def is_short_duration(seconds: Any) -> bool | None:
     """Whether a measured length is a Short's; None when the length is unknown."""
 

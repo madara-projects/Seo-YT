@@ -19,6 +19,7 @@ from win_engine.analysis.generation_quality import (
     source_requires_noninstructional_framing,
 )
 from win_engine.analysis.search_opportunities import UNSUPPORTED_ADJACENT_CONTEXT
+from win_engine.analysis.source_cues import is_known_long_video
 from win_engine.analysis.source_relevance import source_matches, broad_mood_only
 from win_engine.analysis.text_tokens import (
     JOINERS,
@@ -2801,7 +2802,10 @@ def demand_seed_phrases(
         seeds.append(phrase)
 
     quote = brief.get("exact_quote") or brief.get("on_screen_text")
-    if quote:
+    # Words on screen do not make a long video a quote video. A 4-minute story
+    # film with "WHO TEXTS YOU FIRST?" on screen was searched as "relationship
+    # quotes" and "friends quotes", and six quote tags came back (30 December 2026).
+    if quote and not is_known_long_video(brief):
         # Quote viewers search by theme: "betrayal quotes", "trust quotes".
         themes = quote_themes(quote, brief.get("content"))[:2]
         for theme in themes:

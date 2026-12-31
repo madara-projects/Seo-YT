@@ -56,7 +56,8 @@ KIND_OF_LOST: dict[str, Any] = {
         "never the closing quote and never how the story ends."
     ),
     "description_rules": (
-        "Description for this channel: never tell how the story ends, and name nobody who appears only at the end."
+        "Description for this channel: never tell how the story turns or ends, "
+        "and do not name the people the story reveals."
     ),
     # This channel makes quote Shorts and story films (Shorts and long). The "_quote" lists are only
     # for a video that is a quote, the "_short" list and "fixed_last" only for a Short: on 30 December
@@ -76,14 +77,14 @@ KIND_OF_LOST: dict[str, Any] = {
         "timezone": "Asia/Kolkata",
         "uploads_per_day": 1,
         "slots": [
-            # 31 December 2026: the "why" no longer ranks the hours. On 30 December it said 8 PM and 9 AM
-            # were "tried and weak" and 10 PM had the best starts; that day's 10 PM film then got 1 view in
-            # its first hour, so the hour did not explain the starts. 22:00 stays as the one planned time,
-            # and the "why" lists what was seen, with how few films it is.
+            # 31 December 2026: the "why" ranks no hour and holds no numbers. On 30 December it said 8 PM
+            # and 9 AM were "tried and weak" and 10 PM had the best starts; that day's 10 PM film then got
+            # 1 view in its first hour. Numbers written here were also incomplete (three of five films)
+            # and go out of date with every upload. The plan below the slot shows the channel's own
+            # history, read fresh each time.
             {"label": "Night", "time": "22:00",
-             "why": "First-hour views of films published at 10 PM so far: 227, 112 and 1 (the 1 on 30 December "
-                    "2026). One film at 8 PM got 5, and one at 9 AM got none in almost two hours. That is too "
-                    "few films to say which hour is better."},
+             "why": "The one planned time. No hour is proven better for this channel: the films are too "
+                    "few to compare hours."},
         ],
     },
     "notes": [
@@ -127,13 +128,12 @@ THERLA_BRO: dict[str, Any] = {
         "timezone": "Asia/Kolkata",
         "uploads_per_day": 1,
         "slots": [
-            # 30 December 2026: the morning slot (08:00) is gone. Its first film got 14 views in the first
-            # hour; the two films before it, both at 19:00, got 281 and 306. 31 December: one film does not
-            # make an hour weak, so the "why" lists the numbers and does not rank the hours.
+            # 30 December 2026: the morning slot (08:00) is gone after one film there. 31 December: one
+            # film does not make an hour weak, and the numbers written here were incomplete (two of six
+            # films), so the "why" ranks no hour and holds no numbers.
             {"label": "Evening", "time": "19:00",
-             "why": "First-hour views of the two films published at 7 PM: 281 and 306 (the penguin film "
-                    "included). One film at 8 AM on 30 December 2026 got 14. That is too few films to say "
-                    "which hour is better."},
+             "why": "The one planned time. No hour is proven better for this channel: the films are too "
+                    "few to compare hours."},
         ],
     },
     "notes": [

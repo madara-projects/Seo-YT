@@ -19,7 +19,7 @@ from fastapi import Query
 from fastapi import Request
 from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse, Response
 
-from win_engine.analysis.channel_package import with_channel_package, with_channel_rules
+from win_engine.analysis.channel_package import channel_video_format, with_channel_package, with_channel_rules
 from win_engine.analysis.creator_brief import build_creator_brief, channel_fields
 from win_engine.analysis.generation_quality import is_short_content
 from win_engine.analysis.idea_workspace import build_idea_evidence, evidence_to_research, idea_script
@@ -503,7 +503,7 @@ def analyze_script(payload: AnalyzeRequest):
         creator_intent=payload.creator_intent,
         # The channel's own title rules (analysis.channel_profiles) go to the
         # writer with the creator's constraints, so the candidates suit the channel.
-        content_constraints=with_channel_rules(payload.content_constraints, channel),
+        content_constraints=with_channel_rules(payload.content_constraints, channel, keep_back=payload.keep_back),
         # Research reads the scope from the brief (upload timing), the writer
         # stage reads it for learning examples and titles, and History keeps it.
         channel=channel,
@@ -525,10 +525,11 @@ def analyze_script(payload: AnalyzeRequest):
     }
     package = _upload_ready(generate_seo_suggestions(payload.script, research_data, context=context), settings.database_path)
     # Last step: the same package shaped for the channel it is for. Never stored.
+    # A long video gets no Shorts tags and no #shorts from its channel's rules. The stated length
+    # decides before the format here, and a request that says neither is a Short.
+    short, decided_by = channel_video_format(payload.script, creator_brief)
     return with_channel_package(
-        package, payload=payload, channel=channel, settings=settings,
-        # A long video gets no Shorts tags and no #shorts from its channel's rules.
-        short=is_short_content(payload.script, creator_brief),
+        package, payload=payload, channel=channel, settings=settings, short=short, format_decided_by=decided_by,
     )
 
 

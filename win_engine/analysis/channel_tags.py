@@ -6,18 +6,33 @@ adds the phrases that are about the video's subject. Places still empty are
 filled with the channel's standing tags, up to its minimum. It never drops an
 approved tag to make room for a new one.
 
-Not every video is a quote Short, so two things are asked of the caller:
+Not every video is a quote Short, so the caller says what the video is:
 
 * ``short``: whether the video is a Short. Only a Short carries the channel's
-  fixed tags (``yt``, ``shorts``), always last. A long video gets none of them.
+  fixed tags (``yt``, ``shorts``), always last. A long video carries no Shorts
+  tag: not the label ``shorts``, and not a tag such as "emotional shorts" that
+  the creator did not type. Its last tags are the channel's ``fixed_last_long``
+  and a fixed tag the creator typed that is not a Shorts label (``yt``).
 * ``quote``: whether the video is a quote. Only a quote is searched with the
   quote words and filled with the quote standing tags. A suggestion with a
-  quote word is not added to a video that is not a quote.
+  quote word is not added to a video that is not a quote, and a long video
+  that is not a quote loses the quote tags that arrive ("friends quotes").
+
+And what the creator and the app's own review said about this video:
+
+* ``own``: the tags the creator typed. They are never left out for being a
+  Shorts tag, a quote tag or a kept-back name, and only they and the angle can
+  allow quote suggestions on a video that is not a quote.
+* ``rejected``: tags the app's review removed from this package. They are not
+  brought back from YouTube's suggestions or the standing tags.
+* ``keep_back``: words or names the creator asked not to be named ("his
+  mother", "Kabir"). No tag names them, except one the creator typed.
 
 The channel's rules are in ``profile["tags"]``; a missing key is empty:
 
 * ``min``, ``max``: how many subject tags the channel aims for.
 * ``fixed_last``: the fixed last tags of a Short.
+* ``fixed_last_long``: the fixed last tags of a long video.
 * ``seed_extra``: words added to the searches of every video.
 * ``seed_extra_quote``: words added to the searches of a quote only.
 * ``standing_quote``, ``standing``, ``standing_short``: standing tags of a
@@ -29,7 +44,7 @@ from __future__ import annotations
 import logging
 import re
 from collections import Counter
-from typing import Any, Callable, Iterable
+from typing import Any, Callable, Iterable, Sequence
 
 from win_engine.analysis.text_tokens import normalize_unicode
 from win_engine.ingestion.search_suggest import normalize_phrase
@@ -42,6 +57,8 @@ MAX_SEEDS = 8
 MAX_TAG_LENGTH = 60
 # YouTube allows 500 characters and counts two more for every tag with a space.
 MAX_TOTAL_LENGTH = 470
+# How many kept-back words or names are read.
+MAX_KEEP_BACK = 20
 # After this many failed lookups in a row the default client is not asked again:
 # each one can wait for the full timeout.
 _GIVE_UP_AFTER = 3
@@ -110,6 +127,20 @@ _FILLER_WORDS = frozenset("stop start keep let make take know think say see look
 
 # Where an added tag came from when no search returned it.
 STANDING_SEED = "channel standing tag"
+
+# Why an arriving tag was left out, as written in ``removed``.
+SHORTS_REASON = "a Shorts tag, and this is a long video"
+QUOTE_REASON = "a quote tag, and this video is not a quote"
+KEEP_BACK_REASON = "names what you asked to keep back"
+
+# A fixed tag with one of these words is a Shorts label, so a long video does not keep it.
+_SHORTS_LABEL_WORDS = frozenset(("short", "shorts"))
+# "his mother" is kept back as "mother": the small word in front is not the name.
+_LEADING_WORDS = frozenset("his her my the a an their our your".split())
+# Who a tag is about. "she stopped texting first" and "i stopped texting first" are not the same claim.
+_PERSON_WORDS = frozenset(
+    "i me my mine you your yours he him his she her hers we us our ours they them their theirs".split()
+)
 
 # Things a video made from a script is not, so a tag must not promise them.
 _BLOCKED_WORDS = frozenset(
@@ -255,6 +286,50 @@ def _same_words_key(tag: str) -> frozenset[str]:
     return words or frozenset([tag])
 
 
+def _person_words(tag: str) -> frozenset[str]:
+    return frozenset(_bare(word) for word in normalize_phrase(tag).split()) & _PERSON_WORDS
+
+
+def _keep_back_words(text: Any) -> list[str]:
+    """The words of a tag or a kept-back term as they are compared: no plural, no "'s", synonyms joined."""
+
+    return [_SYNONYMS.get(word, word) for word in map(_singular, normalize_phrase(text).split())]
+
+
+def _keep_back_terms(values: Any) -> list[str]:
+    """Up to MAX_KEEP_BACK kept-back terms, each with a space on both sides so only whole words match."""
+
+    if isinstance(values, str):
+        values = [values]
+    if not isinstance(values, (list, tuple)):
+        return []
+    terms: list[str] = []
+    for value in values:
+        if not isinstance(value, str):
+            continue
+        words = normalize_phrase(value).split()
+        start = 0
+        # A term that is only such a word ("her") is taken as the creator wrote it.
+        while start < len(words) - 1 and _bare(words[start]) in _LEADING_WORDS:
+            start += 1
+        term = " ".join(_keep_back_words(" ".join(words[start:])))
+        if sum(char.isalnum() for char in term) < 2 or f" {term} " in terms:
+            continue
+        terms.append(f" {term} ")
+        if len(terms) >= MAX_KEEP_BACK:
+            break
+    return terms
+
+
+def _names_kept_back(tag: str, terms: list[str]) -> bool:
+    """Whether a tag says one of the kept-back terms as whole words, in that order."""
+
+    if not terms:
+        return False
+    words = f" {' '.join(_keep_back_words(tag))} "
+    return any(term in words for term in terms)
+
+
 def _is_broken_cut(suggestion: str, topic: list[str]) -> bool:
     """Whether a suggestion only shortens an approved tag and loses what it is about.
 
@@ -353,21 +428,51 @@ def top_up_tags(
     language: str = "english",
     short: bool = True,
     quote: bool = False,
+    own: Sequence[str] = (),
+    rejected: Sequence[str] = (),
+    keep_back: Sequence[str] = (),
 ) -> dict:
     """Fill an approved tag list up to the channel's target with real YouTube search suggestions about this video.
 
+    ``own`` holds the tags the creator typed themselves; they are also in
+    ``tags``. They are compared as this function writes a tag ("#Peace " is
+    "peace"). An own tag is never left out for being a Shorts tag, a quote tag
+    or a kept-back name.
+
     ``short`` says whether the video is a Short. A Short ends with the
-    channel's fixed tags and may be filled with its ``standing_short`` tags. A
-    long video has no fixed tag: none is added, one that arrives in ``tags``
-    is left out, and none counts toward the length limit.
+    channel's fixed tags (``fixed_last``) and may be filled with its
+    ``standing_short`` tags. A long video is not a Short:
+
+    * It ends with the channel's ``fixed_last_long`` tags, and with a fixed
+      tag the creator typed that is not a Shorts label ("yt"). A Shorts label
+      ("shorts"), typed or not, and a fixed tag nobody typed are left out.
+    * A tag with the word "shorts" that the creator did not type ("emotional
+      shorts") is left out, and none is added. "short film" stays.
 
     ``quote`` says whether the video is a quote. Only then are the
     ``seed_extra_quote`` words searched and the ``standing_quote`` tags used.
     A story or a fact film gets neither, and a suggestion with one of those
-    words ("friendship quotes") is not added to it unless the approved tags or
-    the angle say the word themselves.
+    words ("friendship quotes") is not added to it unless the creator's own
+    tags or the angle say the word themselves. A tag of the app's package
+    does not count for that. On a long video that is not a quote, an arriving
+    tag with one of those words that the creator did not type is left out. On
+    a Short it stays.
 
-    Returns ``tags`` (topic tags, then the fixed tags of a Short), ``added``
+    ``rejected`` holds the tags the app's own review removed from this
+    package. A suggestion or a standing tag that is the same search as one of
+    them (the same words in any order) is not added. When the rejected tag
+    names a person ("she stopped texting first"), only tags that name the same
+    person are held back, so "i stopped texting first" can still be added.
+
+    ``keep_back`` holds words or names the creator asked not to be named, at
+    most MAX_KEEP_BACK. No suggestion or standing tag that says one of them is
+    added, and an arriving tag that says one is left out unless the creator
+    typed it. Whole words are compared without case; a plural, "'s" and the
+    module's synonyms ("mom" for "mother") count; a small word in front of a
+    term ("his mother") is ignored; an empty term and one of a single letter
+    are not read.
+
+    Returns ``tags`` (topic tags, then the fixed last tags), ``added``
     (``tag`` and the ``seed`` search that returned it), ``removed`` (``tag``
     and ``reason``) and ``notes`` for the creator. A standing tag has
     STANDING_SEED as its seed. It never raises for a failed lookup.
@@ -378,8 +483,13 @@ def top_up_tags(
     maximum = _count(settings.get("max"), DEFAULT_MAX)
     # The fixed tags are Shorts labels ("yt", "shorts"), not subject tags.
     labels = _clean_list(settings.get("fixed_last"))
-    fixed = labels if short else []
+    long_fixed = [] if short else _clean_list(settings.get("fixed_last_long"))
+    own_tags = _clean_list(own)
+    own_set = set(own_tags)
+    kept_back = _keep_back_terms(keep_back)
     quote_extras = _clean_list(settings.get("seed_extra_quote"))
+    # The words that make a tag a quote tag. None on a quote: there they belong.
+    quote_block = set() if quote else {_singular(word) for extra in quote_extras for word in extra.split()}
     extras = _clean_list([*_clean_list(settings.get("seed_extra")), *(quote_extras if quote else [])])
     standing = _clean_list(
         [
@@ -392,23 +502,50 @@ def top_up_tags(
     removed: list[dict[str, str]] = []
     notes: list[str] = []
     topic: list[str] = []
-    labels_left_out = 0
+    typed_fixed: list[str] = []
+    left_out: Counter[str] = Counter()
+    told: set[str] = set()
+
+    def leave_out(tag: str, reason: str) -> None:
+        if tag not in told:  # a repeat of a tag that was left out is not counted twice
+            told.add(tag)
+            removed.append({"tag": tag, "reason": reason})
+            left_out[reason] += 1
+
     for value in tags or []:
         tag = _clean_tag(value)
         if not tag:
             continue
-        if tag in labels:
-            # On a Short it moves to the end. A long video does not carry it.
-            if not short and not any(row["tag"] == tag for row in removed):
-                removed.append({"tag": tag, "reason": "a Shorts tag, and this is a long video"})
-                labels_left_out += 1
+        mine = tag in own_set
+        if tag in labels or tag in long_fixed:
+            # It moves to the end of a Short, and of a long video when the channel puts it there.
+            if short or tag in long_fixed:
+                continue
+            # A long video keeps the creator's own fixed tag ("yt"), but not a Shorts label.
+            if mine and not _SHORTS_LABEL_WORDS & set(normalize_phrase(tag).split()):
+                if tag not in typed_fixed:
+                    typed_fixed.append(tag)
+            else:
+                leave_out(tag, SHORTS_REASON)
             continue
+        if not mine:
+            words = normalize_phrase(tag).split()
+            if _names_kept_back(tag, kept_back):
+                leave_out(tag, KEEP_BACK_REASON)
+                continue
+            if not short and "shorts" in words:
+                leave_out(tag, SHORTS_REASON)
+                continue
+            if not short and quote_block & {_singular(word) for word in words}:
+                leave_out(tag, QUOTE_REASON)
+                continue
         if tag in topic:
             removed.append({"tag": tag, "reason": "duplicate"})
         elif len(tag) > MAX_TAG_LENGTH:
             removed.append({"tag": tag, "reason": f"longer than {MAX_TAG_LENGTH} characters"})
         else:
             topic.append(tag)
+    fixed = labels if short else [*long_fixed, *typed_fixed]
 
     title_list = [titles] if isinstance(titles, str) else list(titles or [])
     angle = str(angle or "")
@@ -421,18 +558,30 @@ def top_up_tags(
     ask = suggest or _default_suggest(region, language, failures, turned_off)
     added: list[dict[str, str]] = []
     asked = 0
-    # The Shorts labels are never added as a subject tag, on a long video either.
-    taken = {_same_words_key(tag) for tag in [*topic, *labels]}
+    # The fixed tags are never added as a subject tag, on a long video either.
+    taken = {_same_words_key(tag) for tag in [*topic, *labels, *long_fixed]}
     shorts_words = {"shorts", *labels}
     # "one sided friendship quotes" is a search for quotes: not a tag for a story,
-    # unless the approved tags or the angle say the word themselves.
-    own_words = {_singular(word) for text in [*topic, angle] for word in normalize_phrase(text).split()}
-    quote_words = set() if quote else {_singular(word) for extra in quote_extras for word in extra.split()} - own_words
+    # unless the creator's own tags or the angle say the word themselves. A quote tag
+    # written by the app's package does not open that door.
+    own_words = {_singular(word) for text in [*own_tags, angle] for word in normalize_phrase(text).split()}
+    quote_words = quote_block - own_words
+    # What the app's review removed, and who each of those tags was about.
+    turned_down: dict[frozenset[str], list[frozenset[str]]] = {}
+    for tag in _clean_list(rejected):
+        turned_down.setdefault(_same_words_key(tag), []).append(_person_words(tag))
 
     def add(tag: str, seed: str) -> None:
-        if tag and len(tag) <= MAX_TAG_LENGTH and _same_words_key(tag) not in taken:
-            taken.add(_same_words_key(tag))
-            added.append({"tag": tag, "seed": seed})
+        key = _same_words_key(tag)
+        if not tag or len(tag) > MAX_TAG_LENGTH or key in taken:
+            return
+        # The review said no to this search. Another person in it ("i", not "she") makes it another claim.
+        if key in turned_down and any(who <= _person_words(tag) for who in turned_down[key]):
+            return
+        if _names_kept_back(tag, kept_back):
+            return
+        taken.add(key)
+        added.append({"tag": tag, "seed": seed})
 
     seeds = _seed_phrases(topic, angle, extras)
     for seed in seeds:
@@ -463,19 +612,26 @@ def top_up_tags(
     for tag in standing:
         if len(topic) + len(added) >= min(minimum, maximum):
             break
+        if not short and "shorts" in normalize_phrase(tag).split():
+            continue
         add(tag, STANDING_SEED)
 
     # Too long: the newest additions go first, then the last approved tags, never the fixed ones.
-    # A long video has no fixed tags, so they take no room here.
+    # A long video without fixed tags gives that room to the subject tags.
     over_budget = 0
     while (added or topic) and _total_length([*topic, *(row["tag"] for row in added), *fixed]) > MAX_TOTAL_LENGTH:
         dropped = added.pop()["tag"] if added else topic.pop()
         removed.append({"tag": dropped, "reason": f"over the {MAX_TOTAL_LENGTH}-character limit for all tags"})
         over_budget += 1
 
-    if labels_left_out:
-        which = "tag" if labels_left_out == 1 else "tags"
+    if left_out[SHORTS_REASON]:
+        which = "tag" if left_out[SHORTS_REASON] == 1 else "tags"
         notes.append(f"Left out the Shorts {which}: this is a long video.")
+    if left_out[QUOTE_REASON]:
+        notes.append(f"Left out {_plural(left_out[QUOTE_REASON], 'quote tag')}: this video is a story, not a quote.")
+    if left_out[KEEP_BACK_REASON]:
+        names = "tag that names" if left_out[KEEP_BACK_REASON] == 1 else "tags that name"
+        notes.append(f"Left out {left_out[KEEP_BACK_REASON]} {names} what you asked to keep back.")
     filled = sum(row["seed"] == STANDING_SEED for row in added)
     if len(added) > filled:
         notes.append(f"Added {_plural(len(added) - filled, 'tag')} from YouTube's search suggestions about this video.")

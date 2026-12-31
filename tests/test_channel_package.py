@@ -44,9 +44,14 @@ VIDEOS = [
 NOW = datetime(2026, 12, 30, 9, 0, tzinfo=timezone.utc)
 
 
-STORY_NOTE = "Read as a story, not a quote, so this channel's quote tags and #quotes are not used."
-QUOTE_NOTE = "Read as a quote Short, so this channel's quote tags and #quotes are used."
-LONG_NOTE = "This is a long video, so it has no Shorts tags and no #shorts."
+STORY_NOTE = "Read as a story, not a quote, so this channel's own quote tags and #quotes were not added."
+# Said only when the card does show a quote tag or #quotes: they came from somewhere else.
+STORY_NOTE_SHOWN = f"{STORY_NOTE} The ones shown came with the checked package or are your own."
+QUOTE_NOTE = "Read as a quote Short, so this channel's quote tags and #quotes were added where there was room."
+LONG_NOTE = "This is a long video by the length you gave, so no Shorts tags and no #shorts were added."
+LONG_BY_FORMAT_NOTE = ("Read as a long video because of the format you chose (no length was given), "
+                       "so no Shorts tags and no #shorts were added.")
+UNSTATED_NOTE = "No length and no format were given, so this is read as a Short."
 
 
 def silent(seed):
@@ -95,9 +100,23 @@ def test_the_joined_constraints_never_pass_the_limit():
     rules = channel_rules_text(LOST)
     room = 1000 - len(rules) - 1
     assert len(with_channel_rules("a" * room, LOST)) == 1000
-    assert with_channel_rules("a" * (room + 1), LOST) == "a" * (room + 1)
+    # One character more: the description rule is left off, the title rule stays.
+    title_rule = KIND_OF_LOST["title_rules"]
+    assert with_channel_rules("a" * (room + 1), LOST) == f"{'a' * (room + 1)} {title_rule}"
+    title_room = 1000 - len(title_rule) - 1
+    assert len(with_channel_rules("a" * title_room, LOST)) == 1000
+    assert with_channel_rules("a" * (title_room + 1), LOST) == "a" * (title_room + 1)
     assert with_channel_rules("a" * 1000, LOST) == "a" * 1000
     assert with_channel_rules("Short.", LOST, limit=20) == "Short."
+
+
+def test_what_is_kept_back_is_told_to_the_writer_before_the_channels_rules():
+    told = with_channel_rules("No music names.", LOST, keep_back="his mother, Kabir, the call")
+    assert told == f"No music names. Do not name or describe: mother, Kabir, call. {channel_rules_text(LOST)}"
+    assert with_channel_rules(told, LOST, keep_back="his mother, Kabir, the call") == told
+    assert with_channel_rules("", LOST, keep_back=" , ") == channel_rules_text(LOST)
+    # A channel without a profile has no channel package, so nothing is added.
+    assert with_channel_rules("No music names.", OTHER, keep_back="Kabir") == "No music names."
 
 
 # --- the whole package ---
@@ -119,7 +138,9 @@ def test_the_story_channels_package_has_every_part():
     assert len(result["title"]) <= 50
     # SCRIPT is a story that ends on a quote, so it is not read as a quote Short.
     assert (result["format"], result["quote"]) == ("short", False)
-    assert result["notes"] == [*KIND_OF_LOST["notes"], STORY_NOTE]
+    # The checked package brought "peace quotes" and #quotes, and the note says where they came from.
+    assert result["notes"] == [*KIND_OF_LOST["notes"], STORY_NOTE_SHOWN]
+    assert result["description_left_out"] == []
     description = result["description"]
     assert description.startswith(QUOTE)
     assert description.endswith(CREDITS)
@@ -152,12 +173,17 @@ def test_search_suggestions_come_from_the_function_that_was_passed():
 
     def suggest(seed):
         asked.append(seed)
-        return ["letting go quotes in english"] if "letting go" in seed else []
+        return ["letting go quotes in english", "letting go and moving on"] if "letting go" in seed else []
 
     result = build(suggest=suggest)
     assert asked
-    assert result["tags_added"][0]["tag"] == "letting go quotes in english"
-    assert "letting go quotes in english" in result["tags"]
+    assert result["tags_added"][0]["tag"] == "letting go and moving on"
+    assert "letting go and moving on" in result["tags"]
+    # The story is not a quote, and the creator typed no quote tag: a quote suggestion is not added,
+    # although the checked package's own tags say "quotes".
+    assert "letting go quotes in english" not in result["tags"]
+    typed = build(suggest=suggest, tag_ideas="peace quotes")
+    assert "letting go quotes in english" in typed["tags"]
 
 
 def test_the_creators_title_ideas_come_first():
@@ -267,7 +293,7 @@ def test_a_broken_step_leaves_the_other_parts_and_a_note(monkeypatch, step, note
     assert set(result) == set(whole) == PACKAGE_KEYS
 
 
-PACKAGE_KEYS = {"profile", "format", "quote", "title", "titles", "origins", "moved_down", "title_notes", "tags", "tags_added", "tag_notes",
+PACKAGE_KEYS = {"description_left_out", "profile", "format", "quote", "title", "titles", "origins", "moved_down", "title_notes", "tags", "tags_added", "tag_notes",
                 "description", "hashtags", "description_notes", "timing_ideas", "notes"}
 
 
@@ -569,63 +595,148 @@ def test_the_answer_has_a_place_for_the_channel_package():
 
 # --- a long video, a story and a quote (31 December 2026) ---
 
-# The film of 30 December: a 4-minute story for the quote channel. It got six quote tags, "shorts",
-# "#shorts", fireworks for the script's "midnight", and a description that named who wrote back.
-FILM = (
-    "I stopped texting first. I wanted to know who would notice. The first day, nothing. The second day, nothing. "
-    "By the weekend my phone had not lit up once. At midnight I made tea and stared at the screen. "
-    "I counted the people I used to write to every morning. Eleven names, and not one of them asked where I was. "
-    "On the eighth day two messages came. One was from my mother, and one was from Kabir."
-)
+# A story with the SHAPE of the film of 30 December, written for these tests (the film itself is the
+# owner's and is not in this repository): a long narrated story, words on screen, no typed quote, and
+# two people who are first named in the MIDDLE, not at the end. The first fix was tested on a
+# ten-sentence story that named them in its last sentence, and passed while the real film failed.
+_BEFORE = [
+    "For three years I wrote to her first.", "Every morning I sent the first message.", "She answered when she had time.",
+    "I told my friends she was busy.", "They stopped asking about her.", "So I ran a test.",
+    "Thirty days without writing to anyone first.", "The first day my phone stayed dark.", "The second day too.",
+    "I checked it at lunch.", "I checked it before I slept.", "By the weekend I had stopped charging it at night.",
+    "I counted the names I used to write to.", "Eleven of them.", "Not one asked where I was.",
+    "I muted the chat and unmuted it again.", "I read our old messages like a book I had already finished.",
+    "On day twelve I walked to work without my phone.", "On day fifteen I cooked for one and ate at the window.",
+    "The quiet was not peace yet.", "It was only quiet.",
+]
+_MIDDLE = [
+    "Then I looked at who had written to me.", "My mother had sent a message every morning before work.",
+    "Have you eaten, she asked, every single day.", "And Kabir, from school, had sent a photo of our old classroom.",
+    "I had left both of them on read for a year.",
+]
+_AFTER = [
+    "Day twenty came and went.", "She did not notice.", "I started answering the messages I had ignored.",
+    "It felt strange to be the one who replied.", "On day twenty-two she wrote one word.", "Hey.",
+    "I looked at it for a long time.", "I did not feel what I had expected to feel.", "I put the phone down.",
+    "I went for a walk.", "The street was loud and ordinary.", "I bought tea at a stall I did not know.",
+    "I sat on the kerb and drank it.", "Nobody was waiting for me to arrive first.", "That night I slept early.",
+    "I did not check the screen.", "I had been in a waiting room and called it love.",
+    "This time I was the one who went first, to the right people.", "Who writes to you first?",
+]
+FILM = " ".join([*_BEFORE, *_MIDDLE, *_AFTER])
+ON_SCREEN = "WHO WRITES TO YOU FIRST?"
+REVEAL = "In the end it was his mother, with her message every morning, and his school friend Kabir who had been there all along."
+# The tags of the film's own package of 30 December: six quote tags, written by the keyword search.
+QUOTE_TAGS = ["friends quotes", "friends quotes in english", "relationship quotes", "relationship quotes in english",
+              "relationship quotes short", "relationship quotes videos"]
+STORY_TAGS = ["one-sided relationships", "stop chasing people", "stop chasing someone", "stop texting first",
+              "stop texting her first"]
 FILM_PACKAGE = {
-    "title": "I stopped texting first",
-    "title_variants": ["Who notices when you stop texting first?", "The week my phone stayed dark"],
-    "description": ("One week without sending the first message.\n\n"
-                    "What happens when you stop being the one who writes first? "
-                    "In the end only his mother and Kabir wrote back."),
-    "tags": ["one sided friendship", "stopped texting first", "friendship story"],
-    "hashtags": ["#friendship", "#onesidedfriendship"],
+    "title": "I stopped writing first",
+    "title_variants": ["Who notices when you stop writing first?", "The month my phone stayed dark"],
+    "description": ("If you stopped writing first, who would still write to you?\n\n"
+                    "A young man runs a test for thirty days: he writes to nobody first. " + REVEAL),
+    "tags": [*QUOTE_TAGS, *STORY_TAGS],
+    "hashtags": ["#relationships", "#quotes", "#mother", "#friendship"],
     "upload_timing": {"timezone": "Asia/Kolkata", "has_reliable_pattern": False},
+    # What the app's own review removed before the package reached the channel step.
+    "generation_quality": {"warnings": [
+        {"code": "irrelevant_tag", "field": "tags", "tag": "she stopped texting first", "removed": True},
+        {"code": "duplicate_tag", "field": "tags", "tag": "stop chasing people"},
+    ]},
 }
 
 
-def quote_suggestions(seed):
-    return [f"{seed} quotes", "one sided friendship quotes", "friends quotes", "one sided friendship story"]
+def suggestions(seed):
+    return [f"{seed} quotes", "one sided relationship quotes", "friends quotes", "she stopped texting first",
+            "stop texting first status", "relationship shorts"]
 
 
 def film(**fields):
-    return build(FILM_PACKAGE, script=FILM, exact_quote="", suggest=quote_suggestions, **fields)
+    fields = {"script": FILM, "exact_quote": "", "on_screen_text": ON_SCREEN, "suggest": suggestions, **fields}
+    return build(FILM_PACKAGE, **fields)
 
 
-def test_a_long_story_film_gets_no_shorts_labels_no_quote_tags_no_fireworks_and_no_ending():
+def test_the_test_film_names_its_two_people_in_the_middle():
+    sentences = [*_BEFORE, *_MIDDLE, *_AFTER]
+    first = min(at for at, sentence in enumerate(sentences) if "mother" in sentence or "Kabir" in sentence)
+    assert len(sentences) >= 40 and 0.4 < first / len(sentences) < 0.6
+    assert not any("mother" in sentence or "Kabir" in sentence for sentence in _AFTER[-len(sentences) // 4:])
+
+
+def test_a_long_story_film_gets_no_shorts_labels_no_quote_tags_no_fireworks_and_no_reveal():
     result = film(short=False)
     assert (result["format"], result["quote"]) == ("long", False)
     assert result["notes"] == [*KIND_OF_LOST["notes"], LONG_NOTE, STORY_NOTE]
-    # 1. No quote tag, searched or standing.
-    assert result["tags"][:3] == FILM_PACKAGE["tags"]
+    # 1. The six quote tags the checked package brought are gone, and none was added.
+    assert result["tags"][:5] == STORY_TAGS
     assert not any("quote" in tag for tag in result["tags"])
+    assert "Left out 6 quote tags: this video is a story, not a quote." in result["tag_notes"]
     assert not any("quote" in row["tag"] or "quotes" in row["seed"].split() for row in result["tags_added"])
-    # 2. No Shorts label.
-    assert not {"yt", "shorts", "emotional shorts"} & set(result["tags"])
+    # A tag the app's own review had removed is not brought back by a suggestion.
+    assert "she stopped texting first" not in result["tags"]
+    # 2. No Shorts label, typed or suggested.
+    assert not {"yt", "shorts", "emotional shorts", "relationship shorts"} & set(result["tags"])
     assert "#shorts" not in result["hashtags"] and "#shorts" not in result["description"].lower()
     assert "#quotes" not in result["hashtags"]
-    assert result["hashtags"][:2] == ["#friendship", "#onesidedfriendship"]
-    # 3. The script's "midnight" and "tea" choose no emoji.
+    assert "Left out #quotes: this video is a story, not a quote." in result["description_notes"]
+    # 3. The script's "tea" chooses no emoji.
     assert result["titles"] and all(title.endswith("💔") for title in result["titles"])
-    # 4. The description does not say who wrote back.
-    assert "Kabir" not in result["description"] and "mother" not in result["description"]
-    assert "One week without sending the first message." in result["description"]
-    assert any("how the film ends" in note for note in result["description_notes"])
+    # 4. The description does not say who had been writing, the card shows what went, and #mother is gone.
+    assert "Kabir" not in result["description"] and "mother" not in result["description"].lower()
+    assert result["description_left_out"] == [REVEAL]
+    assert "Left out 1 sentence that tells how the film ends." in result["description_notes"]
+    assert "A young man runs a test for thirty days: he writes to nobody first." in result["description"]
+    assert "#mother" not in result["hashtags"] and "#relationships" in result["hashtags"]
 
 
-def test_the_same_story_as_a_short_keeps_its_shorts_labels_and_still_no_quote_tags():
+def test_the_same_story_as_a_short_keeps_what_the_checked_package_brought_and_says_so():
     result = film()
     assert (result["format"], result["quote"]) == ("short", False)
-    assert result["notes"] == [*KIND_OF_LOST["notes"], STORY_NOTE]
+    # The channel added no quote tag; the ones the checked package brought stay, and the note says so.
+    assert result["notes"] == [*KIND_OF_LOST["notes"], STORY_NOTE_SHOWN]
+    assert set(QUOTE_TAGS) & set(result["tags"])
+    assert not any("quote" in row["tag"] for row in result["tags_added"])
     assert result["tags"][-2:] == ["yt", "shorts"]
-    assert result["hashtags"][0] == "#shorts" and "#quotes" not in result["hashtags"]
-    assert not any("quote" in tag for tag in result["tags"])
+    assert result["hashtags"][0] == "#shorts"
     assert "Kabir" not in result["description"]
+
+
+def test_a_story_short_without_any_quote_tag_gets_the_plain_note():
+    package = {**FILM_PACKAGE, "tags": STORY_TAGS, "hashtags": ["#relationships"]}
+    result = build(package, script=FILM, exact_quote="", suggest=silent)
+    assert result["notes"] == [*KIND_OF_LOST["notes"], STORY_NOTE]
+    assert not any("quote" in tag for tag in result["tags"]) and "#quotes" not in result["hashtags"]
+
+
+def test_what_the_creator_keeps_back_is_named_nowhere_on_the_card():
+    package = {**FILM_PACKAGE,
+               "title_variants": ["Meera took twenty-two days to notice", "The month my phone stayed dark"],
+               "description": "A man stops writing first.\n\nMeera takes twenty-two days to notice. He walks a lot.",
+               "tags": [*STORY_TAGS, "meera story"], "hashtags": ["#meera", "#relationships"]}
+    result = build(package, script=FILM, exact_quote="", short=False, suggest=lambda seed: ["waiting for meera"],
+                   keep_back="Meera, the walk", description_facts="Meera is not her real name.")
+    assert result["titles"][-1].startswith("Meera took")
+    assert result["moved_down"][-1]["reason"] == "names what you asked to keep back"
+    assert not any("meera" in tag for tag in result["tags"])
+    assert "#meera" not in result["hashtags"]
+    assert result["description_left_out"] == ["Meera takes twenty-two days to notice.", "He walks a lot."]
+    assert "A man stops writing first." in result["description"]
+    # The creator's own line stays as typed.
+    assert "Meera is not her real name." in result["description"]
+
+
+def test_a_typed_yt_stays_on_a_long_video_and_a_typed_shorts_does_not():
+    result = film(short=False, tag_ideas="old friends, yt, shorts")
+    assert result["tags"][0] == "old friends" and result["tags"][-1] == "yt"
+    assert "shorts" not in result["tags"]
+    assert "Left out the Shorts tag: this is a long video." in result["tag_notes"]
+    assert result["tag_notes"][0] == "Your own 1 tag comes first."
+    # Nothing typed: a long video gets neither.
+    assert not {"yt", "shorts"} & set(film(short=False)["tags"])
+    # On a Short both are last, typed or not, and neither is counted as a tag of the creator's.
+    typed = film(tag_ideas="old friends, yt, shorts")
+    assert typed["tags"][-2:] == ["yt", "shorts"] and typed["tag_notes"][0] == "Your own 1 tag comes first."
 
 
 def test_a_quote_short_keeps_the_channels_quote_tags_and_hashtag():
@@ -648,6 +759,9 @@ def test_a_quote_short_keeps_the_channels_quote_tags_and_hashtag():
 @pytest.mark.parametrize("script, quote, short, expected", [
     (QUOTE, QUOTE, True, True),                                   # the script is the quote
     (f"{QUOTE} - a note to myself, on a road at dusk", QUOTE, True, True),  # and a few words more
+    (QUOTE + " one two three four five six seven eight nine ten eleven twelve", QUOTE, True, True),
+    (QUOTE + " one two three four five six seven eight nine ten eleven twelve thirteen. And more. And more. And more.",
+     QUOTE, True, False),                                         # thirteen words more, and not one line
     ("", QUOTE, True, True),                                      # only the quote was typed
     (QUOTE, "", True, True),                                      # a standalone quote, typed as the script
     (SCRIPT, QUOTE, True, False),                                 # a story that ends on the quote
@@ -672,6 +786,51 @@ def test_the_science_channel_has_no_quote_note_and_a_long_video_of_it_no_shorts_
     assert long["title"].endswith("🐧")
 
 
+# --- Short or long ---
+
+def brief_for(**fields):
+    from win_engine.analysis.creator_brief import build_creator_brief
+
+    return build_creator_brief(script=fields.pop("script", SCRIPT), **fields)
+
+
+@pytest.mark.parametrize("fields, expected", [
+    ({"video_format": "youtube_shorts", "duration_seconds": 25}, (True, "length")),
+    ({"video_format": "story", "duration_seconds": 25}, (True, "length")),    # a 25-second "story" is a Short
+    ({"video_format": "story", "duration_seconds": 180}, (True, "length")),
+    ({"video_format": "story", "duration_seconds": 181}, (False, "length")),
+    ({"video_format": "youtube_shorts", "duration_seconds": 254}, (False, "length")),
+    ({"duration_seconds": 254}, (False, "length")),
+    ({"video_format": "youtube_shorts"}, (True, "format")),
+    ({"video_format": "story"}, (False, "format")),
+    ({"video_format": "long_form"}, (False, "format")),
+    ({}, (True, "")),                                                           # nothing said: a Short, with a note
+    ({"video_format": "auto"}, (True, "")),
+    ({"script": QUOTE}, (True, "script")),
+    ({"script": SCRIPT + " #shorts"}, (True, "script")),
+])
+def test_the_stated_length_decides_before_the_format_and_nothing_said_is_a_short(fields, expected):
+    script = fields.get("script", SCRIPT)
+    assert module.channel_video_format(script, brief_for(**fields)) == expected
+
+
+def test_a_guessed_format_is_not_a_statement():
+    # With no format the brief holds a guessed one ("talking_head"), which is a long-form format.
+    brief = brief_for()
+    assert brief["video_format"] and brief["field_provenance"]["video_format"]["source"] != "creator_supplied"
+    assert module.channel_video_format(SCRIPT, brief) == (True, "")
+    assert module.channel_video_format(SCRIPT, None) == (True, "")
+
+
+@pytest.mark.parametrize("short, decided_by, note", [
+    (True, "length", None), (True, "format", None), (True, "script", None), (True, "", UNSTATED_NOTE),
+    (False, "length", LONG_NOTE), (False, "format", LONG_BY_FORMAT_NOTE),
+])
+def test_the_card_says_how_the_format_was_read_when_it_was_not_plainly_given(short, decided_by, note):
+    result = build({**PACKAGE, "tags": ["letting go"], "hashtags": []}, short=short, format_decided_by=decided_by)
+    assert result["notes"] == [*KIND_OF_LOST["notes"], *([note] if note else []), STORY_NOTE]
+
+
 def test_the_route_says_whether_the_video_is_a_short(uploads):
     for short, last in ((True, ["yt", "shorts"]), (False, None)):
         made = with_channel_package(PACKAGE, payload=payload(), channel=LOST, settings=None, short=short)["channel_package"]
@@ -679,3 +838,8 @@ def test_the_route_says_whether_the_video_is_a_short(uploads):
         assert (made["tags"][-2:] == last) if last else not {"yt", "shorts"} & set(made["tags"])
     # Not told: a Short, as before.
     assert with_channel_package(PACKAGE, payload=payload(), channel=LOST, settings=None)["channel_package"]["format"] == "short"
+    # What the creator keeps back and how the format was decided reach the builder.
+    made = with_channel_package(PACKAGE, payload=payload(keep_back="tea"), channel=LOST, settings=None,
+                                format_decided_by="")["channel_package"]
+    assert UNSTATED_NOTE in made["notes"]
+    assert made["description_left_out"] == ["An old name lights up the phone, and this time the tea stays warm."]

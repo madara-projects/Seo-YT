@@ -146,6 +146,14 @@ const CHANNEL_PACKAGE_FIELDS: DetailField[] = [
     maxLength: 300,
   },
   {
+    name: "keep_back",
+    label: "Keep back (do not name)",
+    kind: "text",
+    placeholder: "his mother, Kabir, the call",
+    hint: "People or things the title, description, tags and hashtags must not name, separated by commas. Sentences of the written description that name them are left out; your own lines are not changed.",
+    maxLength: 300,
+  },
+  {
     name: "uploads_per_day",
     label: "Uploads per day",
     kind: "text",

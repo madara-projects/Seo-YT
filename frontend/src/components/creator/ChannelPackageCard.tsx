@@ -179,7 +179,9 @@ function UploadDescription({ pack }: { pack: ChannelPackage }) {
   const hasText = Boolean(description.trim());
   // What was changed while arranging it: a shortened body, a hashtag left out.
   const notes = lines(pack.description_notes);
-  if (!hasText && !notes.length) return null;
+  // The sentences taken out of the written text, so the creator can put one back by hand.
+  const leftOut = lines(pack.description_left_out);
+  if (!hasText && !notes.length && !leftOut.length) return null;
   return (
     <section className="space-y-2.5" aria-label="Description">
       <SectionTitle
@@ -201,6 +203,18 @@ function UploadDescription({ pack }: { pack: ChannelPackage }) {
         </div>
       ) : null}
       <Notes items={notes} testId="channel-description-notes" />
+      {leftOut.length ? (
+        <details className="text-xs leading-relaxed text-muted-foreground" data-testid="channel-description-left-out">
+          <summary className="cursor-pointer">Left out of the description ({leftOut.length})</summary>
+          <ul className="mt-1 list-disc space-y-1 pl-5" aria-label="Sentences left out of the description">
+            {leftOut.map((sentence) => (
+              <li key={sentence} className="break-words">
+                {sentence}
+              </li>
+            ))}
+          </ul>
+        </details>
+      ) : null}
     </section>
   );
 }
