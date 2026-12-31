@@ -553,3 +553,39 @@ def test_every_short_text_is_read_as_the_old_patterns_read_it():
             directions = script.rfind("]") + 1
             assert re.sub(r"\[[^\]]*\]", " ", script[:directions]) + script[directions:] == \
                 re.sub(r"\[[^\]]*\]", " ", script), repr(script)
+
+
+# --- the emoji is read from the title alone when the channel says so (31 December 2026) ---
+
+FILM = ("I stopped texting first. For a week nobody wrote. At midnight I made tea and looked at the phone. "
+        "Then my mother called, and so did an old friend.")
+
+
+def test_with_read_title_a_word_of_the_script_never_chooses_the_emoji():
+    emoji = {"default": "💔", "read": "title", "by_word": BY_WORD}
+
+    def pick(title, **texts):
+        return style_titles([title], profile={"title": {"emoji": emoji}}, **texts)["title"]
+
+    assert pick("I stopped texting first", script=FILM) == "I stopped texting first 💔"
+    assert pick("I stopped texting first", on_screen_text="tea at midnight", context="midnight") == "I stopped texting first 💔"
+    assert pick("The tea went cold", script=FILM) == "The tea went cold ☕"
+    # Without "read", every text is still read, the title first.
+    emoji_everywhere = {"default": "💔", "by_word": BY_WORD}
+    assert style_titles(["I stopped texting first"], profile={"title": {"emoji": emoji_everywhere}},
+                        script=FILM)["title"] == "I stopped texting first ☕"  # the script's "tea"
+
+
+def test_kind_of_lost_titles_get_no_fireworks_from_a_midnight_in_the_script():
+    from win_engine.analysis.channel_profiles import KIND_OF_LOST, THERLA_BRO
+
+    result = style_titles(["Who texts first when you stop?", "The week nobody wrote", "Midnight, and still no message"],
+                          profile=KIND_OF_LOST, script=FILM, context="a film about silence, set around midnight")
+    assert result["titles"] and all("🎆" not in title and "☕" not in title for title in result["titles"])
+    assert all(title.endswith("💔") for title in result["titles"])
+    # A title that names the New Year itself still gets them.
+    assert style_titles(["A new year without your name"], profile={"title": KIND_OF_LOST["title"] | {"own_words": False}},
+                        script=FILM)["title"].endswith("🎆")
+    # The fact channel still reads the script: its emoji is the animal the video is about.
+    assert style_titles(["How does a dad keep his egg warm?"], profile=THERLA_BRO,
+                        script="The emperor penguin stands for two months.")["title"].endswith("🐧")

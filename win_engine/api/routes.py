@@ -525,7 +525,11 @@ def analyze_script(payload: AnalyzeRequest):
     }
     package = _upload_ready(generate_seo_suggestions(payload.script, research_data, context=context), settings.database_path)
     # Last step: the same package shaped for the channel it is for. Never stored.
-    return with_channel_package(package, payload=payload, channel=channel, settings=settings)
+    return with_channel_package(
+        package, payload=payload, channel=channel, settings=settings,
+        # A long video gets no Shorts tags and no #shorts from its channel's rules.
+        short=is_short_content(payload.script, creator_brief),
+    )
 
 
 def _require_admin(request: Request, settings) -> None:

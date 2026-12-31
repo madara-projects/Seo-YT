@@ -18,6 +18,7 @@ import pytest
 
 from win_engine.analysis import channel_description
 from win_engine.analysis.channel_description import MAX_DESCRIPTION_LENGTH, build_description
+from win_engine.analysis.channel_profiles import KIND_OF_LOST, THERLA_BRO
 
 QUOTE_PROFILE = {"description": {"lead": "quote", "hashtags": 3, "shorts_first": True, "sources_label": "Sources:"}}
 OPENING_PROFILE = {"description": {"lead": "opening", "hashtags": 3, "shorts_first": True, "sources_label": "Sources:"}}
@@ -506,6 +507,318 @@ def test_the_own_hashtag_notes_come_before_the_other_hashtag_notes():
     ]
 
 
+# --- a long video carries no Shorts label, and only a quote gets the quote hashtags ---
+
+
+def test_long_video_gets_no_shorts_from_any_source():
+    result = build_description(
+        "One line. #shorts #kelp", hashtags=["#Shorts", "#healing", "#youtubeshorts"], profile=OPENING_PROFILE,
+        viewer_line="For you. #SHORTS #mother", short=False,
+    )
+
+    assert result["hashtags"] == ["#mother", "#healing", "#kelp"]
+    assert result["description"] == "One line.\n\nFor you.\n\n#mother #healing #kelp"
+    assert "shorts" not in result["description"].casefold()
+    assert result["notes"] == ["Left out #SHORTS: this is a long video.", "Your own hashtag comes first."]
+
+
+@pytest.mark.parametrize("profile", [{}, QUOTE_PROFILE, OPENING_PROFILE, NO_SHORTS_PROFILE, KIND_OF_LOST, THERLA_BRO])
+def test_three_other_hashtags_fill_the_line_of_a_long_video(profile):
+    result = build_description(
+        "One.", hashtags=["#shorts", "#a", "#b", "#c", "#d"], profile=profile, exact_quote="One.", short=False,
+    )
+
+    assert result["hashtags"] == ["#a", "#b", "#c"]
+    assert result["description"] == "One.\n\n#a #b #c"
+    assert result["notes"] == []
+
+
+def test_the_notes_of_a_long_video_do_not_speak_of_shorts_in_the_line():
+    def long_video(viewer_line):
+        result = build_description(
+            "One.", hashtags=["#quotes", "#friendship"], profile=OPENING_PROFILE, viewer_line=viewer_line, short=False,
+        )
+        return result["hashtags"], result["notes"]
+
+    assert long_video(f"{NEW_YEAR_LINE} #newyear") == (
+        ["#newyear", "#quotes", "#friendship"], ["Your own hashtag comes first."],
+    )
+    assert long_video(f"{NEW_YEAR_LINE} #newyear #mother #calls #home") == (
+        ["#newyear", "#mother", "#calls"],
+        ["Your own hashtags come first.", "Left out your own hashtag #home: this channel uses 3 hashtags."],
+    )
+    assert long_video(f"{NEW_YEAR_LINE} #shorts") == (
+        ["#quotes", "#friendship"],
+        ["Left out #shorts: this is a long video.", "Only 2 of the 3 hashtags this channel uses were available."],
+    )
+    assert long_video(f"{NEW_YEAR_LINE} #Shorts #ytshorts #mother") == (
+        ["#mother", "#quotes", "#friendship"],
+        ["Left out #Shorts and #ytshorts: this is a long video.", "Your own hashtag comes first."],
+    )
+
+
+def test_a_short_keeps_every_hashtag_but_a_second_shorts():
+    result = build_description("One.", hashtags=["#ytshorts", "#shorts", "#a"], profile={})
+
+    assert result["hashtags"] == ["#shorts", "#ytshorts", "#a"]
+    assert result["notes"] == []
+
+
+def test_hashtags_that_only_begin_like_shorts_stay_on_a_long_video():
+    result = build_description("One.", hashtags=["#shortfilm", "#shortstory", "#shortsleeves"], profile={}, short=False)
+
+    assert result["hashtags"] == ["#shortfilm", "#shortstory", "#shortsleeves"]
+
+
+@pytest.mark.parametrize("short, quote, expected, notes", [
+    (True, True, ["#shorts", "#quotes", "#feelings"], []),
+    (True, False, ["#shorts", "#feelings"], ["Only 2 of the 3 hashtags this channel uses were available."]),
+    (False, True, ["#quotes", "#feelings"], ["Only 2 of the 3 hashtags this channel uses were available."]),
+    (False, False, ["#feelings"], ["Only 1 of the 3 hashtags this channel uses were available."]),
+])
+def test_kind_of_lost_offers_quotes_only_to_a_quote(short, quote, expected, notes):
+    result = build_description(QUOTE, hashtags=[], profile=KIND_OF_LOST, exact_quote=QUOTE, short=short, quote=quote)
+
+    assert result["hashtags"] == expected
+    assert result["description"] == f"{QUOTE}\n\n{' '.join(expected)}"
+    assert result["notes"] == notes
+
+
+def test_quote_hashtags_come_before_the_standing_ones_and_only_fill_empty_places():
+    profile = {"description": {"standing_hashtags_quote": ["#quotes", "#deep"], "standing_hashtags": ["#feelings"]}}
+
+    def tags(hashtags, **kind):
+        return build_description("One.", hashtags=hashtags, profile=profile, **kind)["hashtags"]
+
+    assert tags([], quote=True) == ["#shorts", "#quotes", "#deep"]
+    assert tags([], quote=True, short=False) == ["#quotes", "#deep", "#feelings"]
+    assert tags(["#a"], quote=True) == ["#shorts", "#a", "#quotes"]
+    assert tags(["#a", "#b"], quote=True) == ["#shorts", "#a", "#b"]
+    assert tags([]) == ["#shorts", "#feelings"]
+    assert tags(["#quotes"]) == ["#shorts", "#quotes", "#feelings"]  # the app's own choice is not taken away
+
+
+def test_therla_bro_gets_its_standing_hashtags_whatever_the_video_is():
+    for quote in (True, False):
+        result = build_description(OPENING, hashtags=[], profile=THERLA_BRO, quote=quote)
+        assert result["hashtags"] == ["#shorts", "#animals", "#sciencefacts"]
+    assert build_description(OPENING, hashtags=[], profile=THERLA_BRO, short=False)["hashtags"] == ["#animals", "#sciencefacts"]
+
+
+# --- a story's ending is kept back ---
+
+STORY_OPENING = "I stopped texting first. Nobody noticed for eleven days."
+STORY = (
+    f"{STORY_OPENING} My phone stayed quiet on the table. I told myself the silence was peace. "
+    "Every evening I typed a message and deleted it. On the twelfth night the phone rang at midnight. "
+    "It was his mother, calling from the hospital. She said Kabir had been asking for me all week."
+)
+STORY_PROFILE = {"description": {"lead": "opening", "hashtags": 3, "keep_ending_back": True}}
+HARMLESS = "A film about the silence after you stop texting first."
+TELLS = "Then his mother calls, and Kabir is waiting."
+ONE_LEFT_OUT = "Left out 1 sentence that tells how the film ends."
+TWO_LEFT_OUT = "Left out 2 sentences that tell how the film ends."
+
+
+def story(description, profile=STORY_PROFILE, script=STORY, **more):
+    result = build_description(description, hashtags=["#a", "#b"], profile=profile, script=script, **more)
+    assert result["hashtags"] == ["#shorts", "#a", "#b"]
+    assert result["description"].endswith("\n\n#shorts #a #b")
+    return result["description"].removesuffix("\n\n#shorts #a #b"), result["notes"]
+
+
+def test_the_sentence_that_names_the_people_of_the_ending_is_left_out():
+    assert story(f"{HARMLESS} {TELLS}") == (HARMLESS, [ONE_LEFT_OUT])
+    assert story(f"{TELLS} {HARMLESS}") == (HARMLESS, [ONE_LEFT_OUT])
+    assert story(f"{HARMLESS}\n\n{TELLS}") == (HARMLESS, [ONE_LEFT_OUT])
+
+
+def test_kind_of_lost_keeps_the_ending_of_a_story_back():
+    assert KIND_OF_LOST["description"]["keep_ending_back"] is True
+    assert story(f"{HARMLESS} {TELLS}", KIND_OF_LOST) == (
+        HARMLESS, ["No exact quote was given, so the description starts with its opening line.", ONE_LEFT_OUT],
+    )
+    assert story(f"{HARMLESS} {TELLS}", KIND_OF_LOST, exact_quote=QUOTE) == (f"{QUOTE}\n\n{HARMLESS}", [ONE_LEFT_OUT])
+
+
+def test_two_sentences_left_out_are_counted_in_one_note():
+    assert story(f"{TELLS} {HARMLESS} Kabir never stopped asking.") == (HARMLESS, [TWO_LEFT_OUT])
+
+
+@pytest.mark.parametrize("sentence", [
+    "Then Kabir comes back.",
+    "Kabir's call changes everything.",
+    "KABIR IS BACK.",
+    "It was his mother all along.",
+    "A mother's call changes the night.",
+    "The hospital is calling.",
+    "A week of asking, and no answer.",
+    "She said Kabir had been asking for me all week!",
+    "“It was his mother, calling from the hospital.”",
+])
+def test_each_way_of_telling_the_ending_is_left_out(sentence):
+    assert story(f"{HARMLESS} {sentence}") == (HARMLESS, [ONE_LEFT_OUT])
+
+
+@pytest.mark.parametrize("sentence", [
+    "Eleven days of silence, and the phone stayed quiet.",  # only words of the earlier part
+    "The phone rang at midnight.",
+    "Would you have texted first?",  # words the film never uses
+    "A whole week of silence.",  # one word of the ending is not enough
+    "Watch until the last second.",
+])
+def test_a_sentence_that_does_not_tell_the_ending_is_kept(sentence):
+    assert story(f"{HARMLESS} {sentence}") == (f"{HARMLESS} {sentence}", [])
+
+
+def test_nothing_is_left_out_of_a_quote():
+    assert story(f"{HARMLESS} {TELLS}", quote=True) == (f"{HARMLESS} {TELLS}", [])
+    assert story(f"{HARMLESS} {TELLS}", KIND_OF_LOST, exact_quote=QUOTE, quote=True) == (
+        f"{QUOTE}\n\n{HARMLESS} {TELLS}", [],
+    )
+
+
+@pytest.mark.parametrize("profile", [{}, OPENING_PROFILE, QUOTE_PROFILE, {"description": {"keep_ending_back": False}}, THERLA_BRO])
+def test_nothing_is_left_out_for_a_channel_that_does_not_ask_for_it(profile):
+    text, notes = story(f"{HARMLESS} {TELLS}", profile)
+
+    assert text == f"{HARMLESS} {TELLS}"
+    assert ONE_LEFT_OUT not in notes
+
+
+def test_therla_bro_does_not_keep_an_ending_back():
+    assert "keep_ending_back" not in THERLA_BRO["description"]
+    assert story(f"{HARMLESS} {TELLS}", THERLA_BRO) == (f"{HARMLESS} {TELLS}", [])
+
+
+def test_a_script_too_short_to_have_an_ending_leaves_everything_in():
+    three = "I stopped texting first. It was his mother, calling from the hospital. She said Kabir had been asking."
+    five = f"{STORY_OPENING} My phone stayed quiet. It was his mother, calling. She said Kabir had been asking."
+    six = f"{five} Then I went to them."
+
+    for script in ("", three, five):
+        assert story(f"{HARMLESS} {TELLS}", script=script) == (f"{HARMLESS} {TELLS}", [])
+    # With six sentences the last two are the ending, and they name Kabir.
+    assert story(f"{HARMLESS} {TELLS}", script=six) == (HARMLESS, [ONE_LEFT_OUT])
+
+
+def test_the_ending_is_the_last_quarter_of_the_sentences():
+    # Twelve sentences: the last three are the ending, the ninth is not.
+    script = " ".join(
+        [f"Day {number} passed without a word." for number in range(1, 9)]
+        + ["A stranger knocked.", "Rain fell on the roof.", "The door opened slowly.", "Meera stood outside, smiling."]
+    )
+
+    assert story(f"{HARMLESS} A stranger knocked.", script=script) == (f"{HARMLESS} A stranger knocked.", [])
+    assert story(f"{HARMLESS} Rain fell on the roof.", script=script) == (HARMLESS, [ONE_LEFT_OUT])
+    assert story(f"{HARMLESS} Then she sees Meera.", script=script) == (HARMLESS, [ONE_LEFT_OUT])
+
+
+def test_the_creators_own_lines_are_never_left_out():
+    facts = "His mother called on the twelfth night. Kabir had asked for her all week."
+    viewer_line = "For Kabir, and for his mother."
+
+    result = build_description(
+        f"{HARMLESS} {TELLS}", hashtags=["#a", "#b"], profile=STORY_PROFILE, script=STORY, facts=facts,
+        viewer_line=viewer_line, sources="Kabir", credits="Voice: Kabir's mother.",
+    )
+    assert result["description"] == (
+        f"{HARMLESS}\n\n{viewer_line}\n\n{facts}\n\nSources: Kabir\n\n#shorts #a #b\n\nVoice: Kabir's mother."
+    )
+    assert result["notes"] == [ONE_LEFT_OUT]
+
+    result = build_description(TELLS, hashtags=["#a", "#b"], profile=STORY_PROFILE, script=STORY, credits="Voice: Kabir's mother.")
+    assert result["description"] == f"{STORY_OPENING}\n\n#shorts #a #b\n\nVoice: Kabir's mother."
+
+
+def test_a_creators_line_the_writer_says_again_is_not_counted_as_left_out():
+    viewer_line = "For Kabir, and for his mother."
+    last_line = "She said Kabir had been asking for me all week."
+
+    assert story(f"{HARMLESS}\n\n{viewer_line}", viewer_line=viewer_line) == (f"{HARMLESS}\n\n{viewer_line}", [])
+    assert story(f"{HARMLESS}\n\n{TELLS}", facts=TELLS) == (f"{HARMLESS}\n\n{TELLS}", [])
+    # The creator chose the film's last line as the quote: it opens the description, and the writer's copy goes without a word.
+    assert story(f"{last_line}\n\n{HARMLESS}", KIND_OF_LOST, exact_quote=last_line) == (f"{last_line}\n\n{HARMLESS}", [])
+
+
+def test_when_everything_the_writer_wrote_tells_the_ending_the_rest_is_still_arranged():
+    assert story(TELLS) == (STORY_OPENING, [ONE_LEFT_OUT])
+    assert story(f"{TELLS}\n\nKabir never stopped asking.", viewer_line=VIEWER_LINE) == (
+        f"{STORY_OPENING}\n\n{VIEWER_LINE}", [TWO_LEFT_OUT],
+    )
+    assert story(TELLS, KIND_OF_LOST, exact_quote=QUOTE, viewer_line=VIEWER_LINE) == (
+        f"{QUOTE}\n\n{VIEWER_LINE}", [ONE_LEFT_OUT],
+    )
+
+
+def test_lines_and_paragraphs_stay_where_they_were():
+    text, notes = story(f"{HARMLESS}\nWould you text first? {TELLS}\n\n{TELLS}\n\n🤍 Watch until the last second.")
+
+    assert text == f"{HARMLESS}\nWould you text first?\n\n🤍 Watch until the last second."
+    assert notes == [TWO_LEFT_OUT]
+    assert story(f"🤍 {TELLS}\n\n🤍 {HARMLESS}") == (HARMLESS, [ONE_LEFT_OUT])
+
+
+def test_a_name_the_story_used_earlier_is_not_a_name_of_the_ending():
+    script = STORY.replace("Nobody noticed", "Kabir never noticed")
+
+    assert story(f"{HARMLESS} Kabir never noticed.", script=script) == (f"{HARMLESS} Kabir never noticed.", [])
+    assert story(f"{HARMLESS} Then his mother calls.", script=script) == (HARMLESS, [ONE_LEFT_OUT])
+
+
+def test_a_line_said_early_and_again_at_the_end_is_not_the_ending():
+    script = (
+        f"{STORY_OPENING} My phone stayed quiet on the table. I told myself the silence was peace. "
+        "Every evening I typed a message and deleted it. On the twelfth night the phone rang at midnight. "
+        "I typed a message that night. I stopped texting first."
+    )
+
+    assert story("I stopped texting first. Would you?", script=script) == ("I stopped texting first. Would you?", [])
+    # A sentence of the ending made of earlier words is still the ending when it is said again whole.
+    assert story(f"{HARMLESS} I typed a message that night.", script=script) == (HARMLESS, [ONE_LEFT_OUT])
+    assert story(f"{HARMLESS} A message typed at night.", script=script) == (f"{HARMLESS} A message typed at night.", [])
+
+
+def test_a_name_first_heard_as_the_first_word_of_a_speech_is_still_a_name():
+    script = STORY.replace("She said Kabir had been asking for me all week.", '"Kabir?" I whispered into the phone.')
+
+    assert story(f"{HARMLESS} She finally hears from Kabir.", script=script) == (HARMLESS, [ONE_LEFT_OUT])
+    assert story(f"{HARMLESS} She finally hears from him.", script=script) == (f"{HARMLESS} She finally hears from him.", [])
+
+
+def test_a_short_name_is_a_name():
+    script = STORY.replace("Kabir", "Raj")
+
+    assert story(f"{HARMLESS} Then Raj calls.", script=script) == (HARMLESS, [ONE_LEFT_OUT])
+
+
+def test_words_are_read_with_what_their_capital_says():
+    assert channel_description._marked_words('He said, "Come home, Kabir." Dr. Rao’s friends waited — Then NOTHING.') == [
+        ("he", "start"), ("said", ""), ("come", "start"), ("home", ""), ("kabir", "inside"), ("dr", "start"),
+        ("rao", "inside"), ("friend", ""), ("waited", ""), ("then", "start"), ("nothing", ""),
+    ]
+    assert channel_description._marked_words("don't stop, Mary-Jane") == [
+        ("dont", ""), ("stop", ""), ("mary", "inside"), ("jane", "inside"),
+    ]
+
+
+def test_the_same_story_gives_the_same_description_and_nothing_given_is_changed():
+    profile, description = copy.deepcopy(KIND_OF_LOST), f"{HARMLESS} {TELLS}"
+    first = build_description(description, hashtags=["#a"], profile=profile, script=STORY, short=False)
+
+    assert build_description(description, hashtags=["#a"], profile=profile, script=STORY, short=False) == first
+    assert first == {
+        "description": f"{HARMLESS}\n\n#a #feelings",
+        "hashtags": ["#a", "#feelings"],
+        "notes": [
+            "No exact quote was given, so the description starts with its opening line.",
+            ONE_LEFT_OUT,
+            "Only 2 of the 3 hashtags this channel uses were available.",
+        ],
+    }
+    assert profile == KIND_OF_LOST
+
+
 # --- time: a script, a description or a creator's line can be thousands of characters of anything ---
 
 LONGEST_SCRIPT = 12_000
@@ -604,7 +917,7 @@ HEAVY = {**HASHTAG_HEAVY, **OTHER_HEAVY}
 
 
 @pytest.mark.parametrize("text", HEAVY.values(), ids=HEAVY.keys())
-@pytest.mark.parametrize("profile", [QUOTE_PROFILE, OPENING_PROFILE], ids=["quote", "opening"])
+@pytest.mark.parametrize("profile", [QUOTE_PROFILE, OPENING_PROFILE, STORY_PROFILE], ids=["quote", "opening", "story"])
 def test_a_long_text_of_anything_is_arranged_in_time(text, profile):
     as_description = timed(build_description, text, hashtags=[], profile=profile)
     as_script = timed(build_description, "", hashtags=[], profile=profile, script=text)
@@ -628,7 +941,9 @@ def test_the_hashtags_a_long_line_ends_with_are_found_in_time(line, expected):
     assert timed(channel_description._take_ending_hashtags, line) == expected
 
 
-@pytest.mark.parametrize("name", ["_sentence_ends", "_sentences", "_one_line", "_clean", "_take_hashtags", "_key"])
+@pytest.mark.parametrize("name", [
+    "_sentence_ends", "_sentences", "_one_line", "_clean", "_take_hashtags", "_key", "_marked_words", "_story_sentences",
+])
 @pytest.mark.parametrize("text", HEAVY.values(), ids=HEAVY.keys())
 def test_each_reader_of_a_long_text_is_fast(name, text):
     timed(getattr(channel_description, name), text, limit=1.0)
@@ -637,6 +952,50 @@ def test_each_reader_of_a_long_text_is_fast(name, text):
 def test_many_repeated_lines_are_dropped_in_time():
     assert timed(channel_description._without_repeats, "ab\n" * 2400, ("ab", "")) == ""
     assert timed(channel_description._without_near_repeats, "Ab cd. " * 700, "Ab cd. " * 200) == "Ab cd."
+
+
+LONGEST_STORY = 20_000
+LONGEST_WRITTEN = 5_000
+
+
+def _sentences_up_to(length, make):
+    sentences, size = [], 0
+    for number in itertools.count():
+        sentence = make(number)
+        if size + len(sentence) + 1 > length:
+            return " ".join(sentences)
+        sentences.append(sentence)
+        size += len(sentence) + 1
+
+
+@pytest.mark.parametrize("make_script, make_written, told", [
+    (lambda n: f"Walker{n} crossed bridge number{n} before dawn.", lambda n: f"Walker{n * 3} met number{n * 3} at dusk.", True),
+    (lambda n: f"Word{n} word{n + 1}.", lambda n: f"Word{n * 4} word{n * 4 + 1}.", True),
+    (lambda n: f"Ab{n}.", lambda n: f"Ab{n * 3}.", False),  # one word tells nothing
+    (lambda n: f'"Name{n}?" she said to Name{n + 1}.', lambda n: f"Then Name{n * 4} met Name{n * 4 + 1}.", True),
+    (lambda n: f"Stone{n} fell on roof{n} and it rained.", lambda n: f"Stone{n * 4} fell on roof{n * 4} and it rained.", True),
+], ids=["sentences", "two words", "one word", "names", "said again"])
+def test_the_ending_of_a_long_story_is_kept_back_in_time(make_script, make_written, told):
+    script, written = _sentences_up_to(LONGEST_STORY, make_script), _sentences_up_to(LONGEST_WRITTEN, make_written)
+    assert len(script) > LONGEST_STORY - 100 and len(written) > LONGEST_WRITTEN - 100
+
+    # The creator's own lines are long too; they are the script's opening, so none of them is the writer's.
+    result = timed(
+        build_description, written, hashtags=["#a"], profile=STORY_PROFILE, script=script,
+        facts=script[:LONGEST_WRITTEN], viewer_line=script[:LONGEST_WRITTEN],
+    )
+    kept = timed(build_description, written, hashtags=["#a"], profile=OPENING_PROFILE, script=script)
+
+    assert any("how the film ends" in note for note in result["notes"]) is told
+    assert not any("how the film ends" in note for note in kept["notes"])
+
+
+@pytest.mark.parametrize("text", HEAVY.values(), ids=HEAVY.keys())
+def test_the_ending_of_a_long_script_of_anything_is_looked_for_in_time(text):
+    story_script = STORY + " " + text
+    for description in (text, f"{HARMLESS} {TELLS} {text}"):
+        result = timed(build_description, description, hashtags=[], profile=STORY_PROFILE, script=story_script, short=False)
+        assert "#shorts" not in result["hashtags"]
 
 
 # --- the faster readers answer as the patterns they replaced did ---

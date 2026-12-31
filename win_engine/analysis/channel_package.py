@@ -33,6 +33,8 @@ _UPLOADS_TTL_SECONDS = 1800
 # Where a title is said to come from when the title step failed and the app's titles are shown as
 # written: channel_titles.THE_TOOL, which the card shows as "From: the tool".
 _APP_TITLE_ORIGIN = "the tool"
+# A quote video's script is its quote, give or take a few words ("- Rumi", a line about the footage).
+_QUOTE_EXTRA_WORDS = 12
 
 
 def _now() -> datetime:
@@ -41,13 +43,39 @@ def _now() -> datetime:
 
 
 def channel_rules_text(channel: dict[str, Any] | None) -> str:
-    """The channel's title rules as one sentence for the writer, or "" when it has none."""
-    profile = profile_for(channel)
-    return str((profile or {}).get("title_rules") or "")
+    """The channel's title and description rules for the writer, or "" when it has none."""
+    profile = profile_for(channel) or {}
+    return " ".join(rule for rule in (str(profile.get(key) or "").strip() for key in ("title_rules", "description_rules")) if rule)
+
+
+def is_quote_video(script: str, exact_quote: str, short: bool) -> bool:
+    """Whether the video is a quote and nothing more: a Short whose script is the quote itself.
+
+    A story film can end on a quote too, so a typed quote alone does not make a
+    quote video. The script has to be the quote (or a few words more), or read
+    like a standalone quote.
+    """
+
+    if not short:
+        return False
+    from win_engine.analysis.source_cues import looks_like_standalone_quote
+    from win_engine.analysis.text_tokens import unicode_words
+
+    script_words = unicode_words(str(script or ""), min_length=1)
+    quote_words = unicode_words(str(exact_quote or ""), min_length=1)
+    if quote_words and len(script_words) <= len(quote_words) + _QUOTE_EXTRA_WORDS:
+        return True
+    return looks_like_standalone_quote(script)
+
+
+def _has_quote_rules(profile: dict[str, Any]) -> bool:
+    """Whether the channel keeps anything for quote videos only."""
+    tags, description = profile.get("tags") or {}, profile.get("description") or {}
+    return bool(tags.get("seed_extra_quote") or tags.get("standing_quote") or description.get("standing_hashtags_quote"))
 
 
 def with_channel_rules(content_constraints: str, channel: dict[str, Any] | None, *, limit: int = 1000) -> str:
-    """The creator's constraints followed by the channel's title rules, within the field's length."""
+    """The creator's constraints followed by the channel's rules, within the field's length."""
     rules = channel_rules_text(channel)
     own = str(content_constraints or "").strip()
     if not rules or rules in own:
@@ -121,6 +149,7 @@ def build_channel_package(
     videos: list[dict[str, Any]] | None = None,
     suggest: Any = None,
     now: datetime | None = None,
+    short: bool = True,
 ) -> dict[str, Any]:
     """The channel package for one finished package, or {} when the channel has no profile.
 
@@ -132,6 +161,12 @@ def build_channel_package(
     the posting-time plan starts "From tomorrow". This function never reads the
     clock itself, so the same input always gives the same package.
 
+    ``short`` says whether the video is a Short. A long video gets no Shorts
+    tags and no ``#shorts``. A video is a quote only when it is a Short whose
+    script is the quote itself (``is_quote_video``): only then are the
+    channel's quote tags, quote searches and quote hashtag used. ``format`` in
+    the answer is "short" or "long", and ``quote`` says which was decided.
+
     Every key is there even when its step failed: a failed step leaves the
     package's own text, or an empty value, and a note.
     """
@@ -140,9 +175,21 @@ def build_channel_package(
     if not profile or not isinstance(package, dict):
         return {}
     notes: list[str] = list(profile.get("notes") or [])
+    short = bool(short)
+    quote = is_quote_video(script, exact_quote, short)
     result: dict[str, Any] = {
         "profile": {"key": profile["key"], "name": profile["name"], "timezone": profile.get("timezone", "UTC")},
+        "format": "short" if short else "long",
+        "quote": quote,
     }
+    if not short:
+        notes.append("This is a long video, so it has no Shorts tags and no #shorts.")
+    if _has_quote_rules(profile):
+        notes.append(
+            "Read as a quote Short, so this channel's quote tags and #quotes are used."
+            if quote else
+            "Read as a story, not a quote, so this channel's quote tags and #quotes are not used."
+        )
 
     titles = _unique([package.get("title"), *(package.get("title_variants") or [])])
     try:
@@ -165,6 +212,7 @@ def build_channel_package(
         from win_engine.analysis.channel_tags import _clean_tag, top_up_tags
 
         tag_rules = profile.get("tags") or {}
+        # The fixed tags are Shorts labels: never a subject tag, and a long video does not carry them.
         fixed = {str(tag).strip().lower() for tag in tag_rules.get("fixed_last") or []}
         # Written as the tag step will write them ("#Peace " is "peace"), so they can be found in its answer.
         own_tags = [tag for tag in _unique([_clean_tag(idea) for idea in str(tag_ideas or "").replace("\n", ",").split(",")])
@@ -174,7 +222,7 @@ def build_channel_package(
         incoming = _unique([*own_tags, *app_tags])[:most]
         topped = top_up_tags(
             incoming, script=script, angle=unique_angle, titles=list(result.get("titles") or [])[:3],
-            profile=profile, suggest=suggest, region=region, language=language,
+            profile=profile, suggest=suggest, region=region, language=language, short=short, quote=quote,
         )
         tag_notes = list(topped.get("notes") or [])
         final_tags = set(topped.get("tags") or [])
@@ -193,7 +241,7 @@ def build_channel_package(
         arranged = build_description(
             str(package.get("description") or ""), hashtags=list(package.get("hashtags") or []), profile=profile,
             exact_quote=exact_quote, script=script, viewer_line=description_line, facts=description_facts,
-            sources=sources, credits=credits,
+            sources=sources, credits=credits, short=short, quote=quote,
         )
         result.update(description=arranged.get("description") or "", hashtags=arranged.get("hashtags") or [],
                       description_notes=arranged.get("notes") or [])
@@ -219,8 +267,14 @@ def build_channel_package(
     return result
 
 
-def with_channel_package(package: Any, *, payload: Any, channel: dict[str, Any] | None, settings: Any) -> Any:
-    """A copy of the package with ``channel_package`` ({} for a channel without a profile)."""
+def with_channel_package(
+    package: Any, *, payload: Any, channel: dict[str, Any] | None, settings: Any, short: bool = True,
+) -> Any:
+    """A copy of the package with ``channel_package`` ({} for a channel without a profile).
+
+    ``short`` is the route's own answer to "is this video a Short?", the one
+    the rest of the package was made with.
+    """
 
     if not isinstance(package, dict):
         return package
@@ -255,6 +309,7 @@ def with_channel_package(package: Any, *, payload: Any, channel: dict[str, Any] 
             videos=videos,
             # The answer is made now, so its plan can say when to start.
             now=_now(),
+            short=short,
         )
     except Exception as exc:  # the package itself always goes out
         logger.warning("The channel package could not be built: %s", type(exc).__name__)

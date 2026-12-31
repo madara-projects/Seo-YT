@@ -1,11 +1,27 @@
-"""Fill a Short's approved tag list up to the channel's target.
+"""Fill a video's approved tag list up to the channel's target.
 
 The final tag list is accurate but can be very short. This module asks
 YouTube's own search suggestions what viewers type about the same subject and
 adds the phrases that are about the video's subject. Places still empty are
 filled with the channel's standing tags, up to its minimum. It never drops an
-approved tag to make room for a new one, and the channel's fixed tags always
-come last.
+approved tag to make room for a new one.
+
+Not every video is a quote Short, so two things are asked of the caller:
+
+* ``short``: whether the video is a Short. Only a Short carries the channel's
+  fixed tags (``yt``, ``shorts``), always last. A long video gets none of them.
+* ``quote``: whether the video is a quote. Only a quote is searched with the
+  quote words and filled with the quote standing tags. A suggestion with a
+  quote word is not added to a video that is not a quote.
+
+The channel's rules are in ``profile["tags"]``; a missing key is empty:
+
+* ``min``, ``max``: how many subject tags the channel aims for.
+* ``fixed_last``: the fixed last tags of a Short.
+* ``seed_extra``: words added to the searches of every video.
+* ``seed_extra_quote``: words added to the searches of a quote only.
+* ``standing_quote``, ``standing``, ``standing_short``: standing tags of a
+  quote only, of every video, and of a Short only. They are used in this order.
 """
 
 from __future__ import annotations
@@ -95,7 +111,7 @@ _FILLER_WORDS = frozenset("stop start keep let make take know think say see look
 # Where an added tag came from when no search returned it.
 STANDING_SEED = "channel standing tag"
 
-# Things a Short made from a script is not, so a tag must not promise them.
+# Things a video made from a script is not, so a tag must not promise them.
 _BLOCKED_WORDS = frozenset(
     _singular(word)
     for word in (
@@ -335,28 +351,57 @@ def top_up_tags(
     suggest: Callable[[str], list[str]] | None = None,
     region: str = "",
     language: str = "english",
+    short: bool = True,
+    quote: bool = False,
 ) -> dict:
     """Fill an approved tag list up to the channel's target with real YouTube search suggestions about this video.
 
-    Returns ``tags`` (topic tags, then the fixed tags), ``added`` (``tag`` and
-    the ``seed`` search that returned it), ``removed`` (``tag`` and
-    ``reason``) and ``notes`` for the creator. A standing tag has
+    ``short`` says whether the video is a Short. A Short ends with the
+    channel's fixed tags and may be filled with its ``standing_short`` tags. A
+    long video has no fixed tag: none is added, one that arrives in ``tags``
+    is left out, and none counts toward the length limit.
+
+    ``quote`` says whether the video is a quote. Only then are the
+    ``seed_extra_quote`` words searched and the ``standing_quote`` tags used.
+    A story or a fact film gets neither, and a suggestion with one of those
+    words ("friendship quotes") is not added to it unless the approved tags or
+    the angle say the word themselves.
+
+    Returns ``tags`` (topic tags, then the fixed tags of a Short), ``added``
+    (``tag`` and the ``seed`` search that returned it), ``removed`` (``tag``
+    and ``reason``) and ``notes`` for the creator. A standing tag has
     STANDING_SEED as its seed. It never raises for a failed lookup.
     """
 
     settings = (profile or {}).get("tags") or {}
     minimum = _count(settings.get("min"), DEFAULT_MIN)
     maximum = _count(settings.get("max"), DEFAULT_MAX)
-    fixed = _clean_list(settings.get("fixed_last"))
-    extras = _clean_list(settings.get("seed_extra"))
-    standing = _clean_list(settings.get("standing"))
+    # The fixed tags are Shorts labels ("yt", "shorts"), not subject tags.
+    labels = _clean_list(settings.get("fixed_last"))
+    fixed = labels if short else []
+    quote_extras = _clean_list(settings.get("seed_extra_quote"))
+    extras = _clean_list([*_clean_list(settings.get("seed_extra")), *(quote_extras if quote else [])])
+    standing = _clean_list(
+        [
+            *(_clean_list(settings.get("standing_quote")) if quote else []),
+            *_clean_list(settings.get("standing")),
+            *(_clean_list(settings.get("standing_short")) if short else []),
+        ]
+    )
 
     removed: list[dict[str, str]] = []
     notes: list[str] = []
     topic: list[str] = []
+    labels_left_out = 0
     for value in tags or []:
         tag = _clean_tag(value)
-        if not tag or tag in fixed:
+        if not tag:
+            continue
+        if tag in labels:
+            # On a Short it moves to the end. A long video does not carry it.
+            if not short and not any(row["tag"] == tag for row in removed):
+                removed.append({"tag": tag, "reason": "a Shorts tag, and this is a long video"})
+                labels_left_out += 1
             continue
         if tag in topic:
             removed.append({"tag": tag, "reason": "duplicate"})
@@ -376,7 +421,13 @@ def top_up_tags(
     ask = suggest or _default_suggest(region, language, failures, turned_off)
     added: list[dict[str, str]] = []
     asked = 0
-    taken = {_same_words_key(tag) for tag in [*topic, *fixed]}
+    # The Shorts labels are never added as a subject tag, on a long video either.
+    taken = {_same_words_key(tag) for tag in [*topic, *labels]}
+    shorts_words = {"shorts", *labels}
+    # "one sided friendship quotes" is a search for quotes: not a tag for a story,
+    # unless the approved tags or the angle say the word themselves.
+    own_words = {_singular(word) for text in [*topic, angle] for word in normalize_phrase(text).split()}
+    quote_words = set() if quote else {_singular(word) for extra in quote_extras for word in extra.split()} - own_words
 
     def add(tag: str, seed: str) -> None:
         if tag and len(tag) <= MAX_TAG_LENGTH and _same_words_key(tag) not in taken:
@@ -398,7 +449,15 @@ def top_up_tags(
         for suggestion in found:
             if len(topic) + len(added) >= maximum:
                 break
-            if isinstance(suggestion, str) and _is_about_video(suggestion, vocabulary, topic, angle, spoken_language):
+            if not isinstance(suggestion, str):
+                continue
+            # "sea otter shorts" is a search for Shorts: not a tag for a long video.
+            spoken = set(normalize_phrase(suggestion).split())
+            if not short and shorts_words & spoken:
+                continue
+            if quote_words & {_singular(word) for word in spoken}:
+                continue
+            if _is_about_video(suggestion, vocabulary, topic, angle, spoken_language):
                 add(_clean_tag(suggestion), seed)
 
     for tag in standing:
@@ -407,12 +466,16 @@ def top_up_tags(
         add(tag, STANDING_SEED)
 
     # Too long: the newest additions go first, then the last approved tags, never the fixed ones.
+    # A long video has no fixed tags, so they take no room here.
     over_budget = 0
     while (added or topic) and _total_length([*topic, *(row["tag"] for row in added), *fixed]) > MAX_TOTAL_LENGTH:
         dropped = added.pop()["tag"] if added else topic.pop()
         removed.append({"tag": dropped, "reason": f"over the {MAX_TOTAL_LENGTH}-character limit for all tags"})
         over_budget += 1
 
+    if labels_left_out:
+        which = "tag" if labels_left_out == 1 else "tags"
+        notes.append(f"Left out the Shorts {which}: this is a long video.")
     filled = sum(row["seed"] == STANDING_SEED for row in added)
     if len(added) > filled:
         notes.append(f"Added {_plural(len(added) - filled, 'tag')} from YouTube's search suggestions about this video.")

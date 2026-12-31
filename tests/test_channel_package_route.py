@@ -56,6 +56,9 @@ UPLOADS = [
     {"published_at": "2026-12-22T03:40:00Z", "view_count": "90", "title": "A morning one"},
 ]
 NOW = datetime(2026, 12, 30, 9, 0, tzinfo=timezone.utc)
+STORY_NOTE = "Read as a story, not a quote, so this channel's quote tags and #quotes are not used."
+QUOTE_NOTE = "Read as a quote Short, so this channel's quote tags and #quotes are used."
+LONG_NOTE = "This is a long video, so it has no Shorts tags and no #shorts."
 RESEARCH = {
     "youtube_results": [], "entity_signals": [], "top_opportunities": [], "upload_timing": {},
     "thumbnail_intelligence": {}, "keyword_signals": [], "research_queries": [], "research_decision": {},
@@ -120,10 +123,12 @@ def app(tmp_path, monkeypatch):
 def test_every_own_field_of_the_request_reaches_the_channel_package(app):
     body = app.analyze(**OWN_FIELDS)
     pack = body["channel_package"]
-    assert set(pack) == {"profile", "title", "titles", "origins", "moved_down", "title_notes", "tags", "tags_added",
+    assert set(pack) == {"profile", "format", "quote", "title", "titles", "origins", "moved_down", "title_notes", "tags", "tags_added",
                          "tag_notes", "description", "hashtags", "description_notes", "timing_ideas", "notes"}
     assert pack["profile"] == {"key": "kind_of_lost", "name": "Kind of Lost", "timezone": "Asia/Kolkata"}
-    assert pack["notes"] == KIND_OF_LOST["notes"]  # no step failed
+    # No step failed. The script is a story that ends on a quote, and the request says it is a Short.
+    assert (pack["format"], pack["quote"]) == ("short", False)
+    assert pack["notes"] == [*KIND_OF_LOST["notes"], STORY_NOTE]
 
     # title_ideas: the creator's own titles are there, in their words, ranked first.
     assert pack["origins"][:2] == ["your idea", "your idea"]
@@ -157,6 +162,27 @@ def test_every_own_field_of_the_request_reaches_the_channel_package(app):
     assert timing["evidence_videos"] == len(UPLOADS)
     assert timing["plan"][0].startswith("From tomorrow, publish at 22:00 (Night), India time.")
     assert FakeYouTube.asked == KIND_OF_LOST["channel_ids"]
+
+
+@pytest.mark.parametrize("fields", [
+    {"video_format": "story", "duration_seconds": 240}, {"video_format": "tutorial"}, {"video_format": "", "duration_seconds": 240},
+])
+def test_a_long_video_gets_no_shorts_labels_from_its_channel(app, fields):
+    pack = app.analyze(**fields, **OWN_FIELDS)["channel_package"]
+    assert (pack["format"], pack["quote"]) == ("long", False)
+    assert pack["notes"] == [*KIND_OF_LOST["notes"], LONG_NOTE, STORY_NOTE]
+    assert pack["tags"][:2] == ["healing quotes", "self worth"]
+    assert not {"yt", "shorts", "emotional shorts"} & set(pack["tags"])
+    assert "#shorts" not in pack["hashtags"] and "#shorts" not in pack["description"].lower()
+    assert pack["hashtags"][0] == "#lettinggo" and "#quotes" not in pack["hashtags"]
+    assert "Your own hashtag comes first." in pack["description_notes"]
+
+
+def test_a_quote_short_is_read_as_a_quote(app):
+    pack = app.analyze(script=QUOTE)["channel_package"]
+    assert (pack["format"], pack["quote"]) == ("short", True)
+    assert pack["notes"] == [*KIND_OF_LOST["notes"], QUOTE_NOTE]
+    assert pack["tags"][-2:] == ["yt", "shorts"] and pack["hashtags"][0] == "#shorts"
 
 
 def test_without_the_own_fields_the_package_is_the_apps_alone(app):

@@ -1,10 +1,14 @@
-"""The channel's tag top-up: real search suggestions, only about this video, fixed tags last."""
+"""The channel's tag top-up: real search suggestions, only about this video, fixed tags last on a Short.
+
+A long video carries no Shorts tags, and only a quote gets quote searches and quote tags.
+"""
 
 from __future__ import annotations
 
 import pytest
 
 from win_engine.analysis import channel_tags
+from win_engine.analysis.channel_profiles import KIND_OF_LOST, THERLA_BRO
 from win_engine.analysis.channel_tags import MAX_TOTAL_LENGTH, STANDING_SEED, top_up_tags
 from win_engine.ingestion import search_suggest
 
@@ -468,3 +472,219 @@ def test_a_failed_lookup_with_enough_tags_keeps_only_the_failure_note():
     assert result["notes"][0] == "Filled 5 places with this channel's standing tags."
     assert result["notes"][1].startswith("YouTube's search suggestions could not be read for ")
     assert result["notes"][2] == TOO_FEW.format("7 topic tags") + ". Run it again when YouTube's suggestions are available."
+
+
+# --- a long video is not a Short, and a story is not a quote ---
+
+LEFT_OUT = "Left out the Shorts tags: this is a long video."
+QUOTE_STANDING = ["heart touching quotes", "relatable quotes", "deep quotes about life", "quotes about life", "sad quotes"]
+# The long film of 30 December 2026: a story, 4 minutes, wide.
+STORY_TAGS = ["one sided friendship", "texting first"]
+STORY = {
+    "script": (
+        "I stopped texting first. For a year my best friend never noticed the one sided friendship. "
+        "At midnight the phone stayed quiet."
+    ),
+    "titles": ["I Stopped Texting First"],
+    "angle": "a one sided friendship and the friend who never texts first",
+}
+STORY_OFFERED = [
+    "one sided friendship quotes", "one sided friendship shorts", "one sided friendship",
+    "best friend one sided friendship",
+]
+
+
+def asking(answer):
+    """A fake search that keeps what it was asked. ``answer`` is a table of seeds or one list for every seed."""
+
+    asked: list[str] = []
+
+    def suggest(seed):
+        asked.append(seed)
+        return answer.get(seed, []) if isinstance(answer, dict) else list(answer)
+
+    return asked, suggest
+
+
+def words_of(phrases):
+    return set(" ".join(phrases).split())
+
+
+def test_the_real_profiles_have_the_keys_these_tests_rely_on():
+    rules = KIND_OF_LOST["tags"]
+    assert rules["fixed_last"] == ["yt", "shorts"] == THERLA_BRO["tags"]["fixed_last"]
+    assert rules["seed_extra_quote"] == ["quotes"] and not rules["seed_extra"]
+    assert rules["standing_quote"] == QUOTE_STANDING
+    assert rules["standing"] == ["emotional short story"] and rules["standing_short"] == ["emotional shorts"]
+
+
+def test_a_long_story_film_gets_no_shorts_tags_and_no_quote_tags():
+    asked, suggest = asking(STORY_OFFERED)
+    result = top_up_tags(
+        [*STORY_TAGS, "YT", "shorts"], **STORY, profile=KIND_OF_LOST, suggest=suggest, short=False, quote=False
+    )
+    assert result["tags"] == [*STORY_TAGS, "best friend one sided friendship", "emotional short story"]
+    assert asked and "quotes" not in words_of(asked)
+    assert not {"yt", "shorts", "quotes"} & words_of(result["tags"])
+    assert not set(result["tags"]) & {*QUOTE_STANDING, "emotional shorts"}
+    assert result["removed"] == [
+        {"tag": tag, "reason": "a Shorts tag, and this is a long video"} for tag in ("yt", "shorts")
+    ]
+    assert result["notes"] == [
+        LEFT_OUT,
+        "Added 1 tag from YouTube's search suggestions about this video.",
+        "Filled 1 place with this channel's standing tags.",
+        TOO_FEW.format("4 topic tags") + ". YouTube suggested nothing else about this video.",
+    ]
+
+
+def test_a_long_video_says_nothing_about_shorts_tags_when_none_arrived():
+    result = top_up_tags(STORY_TAGS, **STORY, profile=KIND_OF_LOST, suggest=lambda seed: [], short=False)
+    assert result["tags"] == [*STORY_TAGS, "emotional short story"]
+    assert result["removed"] == []
+    assert not any("Shorts" in note for note in result["notes"])
+
+
+def test_one_shorts_tag_arriving_on_a_long_video_is_told_as_one():
+    tags = ["shorts", "sea otter", "Shorts"]
+    result = top_up_tags(tags, script="", profile=PROFILE, suggest=lambda seed: [], short=False)
+    assert result["tags"] == ["sea otter"]
+    assert result["removed"] == [{"tag": "shorts", "reason": "a Shorts tag, and this is a long video"}]
+    assert result["notes"][0] == "Left out the Shorts tag: this is a long video."
+
+
+def test_a_long_video_has_no_fixed_tag_from_any_source():
+    profile = {"tags": {**PROFILE["tags"], "standing": ["shorts", "yt", "sea life"], "standing_short": ["otter shorts"]}}
+    offered = ["sea otter shorts", "shorts", "yt", "sea otter mom"]
+    long = top_up_tags(["sea otter"], script="mom", profile=profile, suggest=lambda seed: offered, short=False)
+    assert long["tags"] == ["sea otter", "sea otter mom", "sea life"]
+    assert long["notes"][0].startswith("Added 1 tag")  # none arrived, so none is said to be left out
+    short = top_up_tags(["sea otter"], script="mom", profile=profile, suggest=lambda seed: offered)
+    assert short["tags"] == ["sea otter", "sea otter shorts", "sea otter mom", "sea life", "otter shorts", "yt", "shorts"]
+
+
+def test_the_fixed_tags_of_a_long_video_take_no_room_in_the_length_budget():
+    tags = [f"{letter * 29} {letter * 29}" for letter in "abcdefghij"]
+    long = top_up_tags(tags, script="", profile=PROFILE, suggest=lambda seed: [], short=False)
+    assert long["tags"] == tags[:7]
+    assert len(",".join(long["tags"])) <= MAX_TOTAL_LENGTH
+    # 9 characters ("yt,shorts" and a comma) fewer are free on a Short.
+    fits = [f"{letter * 22} {letter * 22}" for letter in "abcdefghij"] + ["k" * 5]
+    assert len(",".join(fits)) == MAX_TOTAL_LENGTH - 5
+    assert top_up_tags(fits, script="", profile=PROFILE, suggest=lambda seed: [], short=False)["tags"] == fits
+    assert topic_of(top_up_tags(fits, script="", profile=PROFILE, suggest=lambda seed: [])) == fits[:-1]
+
+
+def test_a_story_short_gets_no_quote_searches_and_no_quote_standing_tags():
+    asked, suggest = asking(STORY_OFFERED)
+    result = top_up_tags([*STORY_TAGS, "yt", "shorts"], **STORY, profile=KIND_OF_LOST, suggest=suggest)
+    assert asked and "quotes" not in words_of(asked)
+    assert topic_of(result) == [
+        *STORY_TAGS, "one sided friendship shorts", "best friend one sided friendship",
+        "emotional short story", "emotional shorts",
+    ]
+    assert result["removed"] == []
+    assert not any("Shorts" in note for note in result["notes"])
+
+
+def test_a_story_keeps_a_quote_suggestion_only_when_its_own_tags_or_angle_say_the_word():
+    offered = ["one sided friendship quotes"]
+    story = {"script": STORY["script"], "profile": KIND_OF_LOST, "suggest": lambda seed: offered}
+    assert top_up_tags(STORY_TAGS, **story, angle=STORY["angle"])["added"][0]["seed"] == STANDING_SEED
+    for own in ({"angle": "quotes about a one sided friendship"}, {"angle": STORY["angle"], "quote": True}):
+        assert top_up_tags(STORY_TAGS, **story, **own)["added"][0]["tag"] == offered[0]
+    approved = top_up_tags([*STORY_TAGS, "friendship quotes"], **story, angle=STORY["angle"])
+    assert approved["added"][0]["tag"] == offered[0]
+
+
+def test_a_quote_short_of_kind_of_lost_keeps_its_quote_searches_tags_and_fixed_tags():
+    asked, suggest = asking(QUOTE_SUGGESTIONS)
+    result = top_up_tags(QUOTE_TAGS, **QUOTE, profile=KIND_OF_LOST, suggest=suggest, short=True, quote=True)
+    assert {"inner peace quotes", "moving on quotes", "peace quotes"} <= set(asked)
+    assert result["tags"] == [
+        "inner peace quotes", "moving on from an ex",
+        "moving on quotes", "moving on quotes letting go", "moving on after breakup",
+        *QUOTE_STANDING[:4],
+        "yt", "shorts",
+    ]
+    assert [row["seed"] for row in result["added"]] == ["moving on quotes"] * 2 + ["moving on"] + [STANDING_SEED] * 4
+    assert result["notes"] == [
+        "Added 3 tags from YouTube's search suggestions about this video.",
+        "Filled 4 places with this channel's standing tags.",
+    ]
+
+
+def test_standing_tags_come_in_the_order_quote_then_every_video_then_short():
+    def filled(**kind):
+        result = top_up_tags([], script="", profile=KIND_OF_LOST, suggest=lambda seed: [], **kind)
+        return [row["tag"] for row in result["added"]], result["tags"]
+
+    every, short_only = ["emotional short story"], ["emotional shorts"]
+    assert filled(short=True, quote=True) == ([*QUOTE_STANDING, *every, *short_only],
+                                              [*QUOTE_STANDING, *every, *short_only, "yt", "shorts"])
+    assert filled(short=False, quote=True) == ([*QUOTE_STANDING, *every], [*QUOTE_STANDING, *every])
+    assert filled(short=True, quote=False) == ([*every, *short_only], [*every, *short_only, "yt", "shorts"])
+    assert filled(short=False, quote=False) == (every, every)
+
+
+def test_search_words_come_in_the_order_every_video_then_quote():
+    profile = {"tags": {"fixed_last": ["yt", "shorts"], "seed_extra": ["facts"], "seed_extra_quote": ["quotes"]}}
+
+    def searched(**kind):
+        asked, suggest = asking([])
+        top_up_tags(["sea otter"], script="", profile=profile, suggest=suggest, **kind)
+        return asked
+
+    # The longest searches are asked first.
+    assert searched(quote=True) == ["sea otter facts", "sea otter quotes", "sea otter"]
+    assert searched() == searched(quote=False) == ["sea otter facts", "sea otter"]
+
+
+@pytest.mark.parametrize(
+    "tags, video, table, profile",
+    [
+        (QUOTE_TAGS, QUOTE, QUOTE_SUGGESTIONS, STANDING_PROFILE),
+        (OTTER_TAGS, OTTER, OTTER_SUGGESTIONS, FACTS_PROFILE),
+        ([], {"script": ""}, {}, {}),
+    ],
+    ids=["quote", "otter", "no rules"],
+)
+def test_a_profile_with_only_the_old_keys_behaves_as_before(tags, video, table, profile):
+    def run(**kind):
+        asked, suggest = asking(table)
+        return top_up_tags(tags, **video, profile=profile, suggest=suggest, **kind), asked
+
+    before = run()
+    # "seed_extra" and "standing" are for every video, so saying it is a quote or a Short changes nothing.
+    assert before == run(short=True) == run(quote=True) == run(short=True, quote=False)
+    assert before[0]["tags"][len(before[0]["tags"]) - len(tags[-2:]) :] == tags[-2:]
+    # The old keys still apply to a long video; only the fixed tags go.
+    long, asked = run(short=False)
+    assert asked == before[1]
+    assert long["tags"] == before[0]["tags"][: len(before[0]["tags"]) - len(tags[-2:])]
+    assert long["added"] == before[0]["added"]
+
+
+def test_therla_bro_long_video_has_no_fixed_tags_and_the_same_standing_tags():
+    standing = THERLA_BRO["tags"]["standing"]
+    assert standing == [
+        "science facts", "amazing facts", "did you know facts", "facts in english", "science explained",
+        "interesting facts",
+    ]
+    for quote in (False, True):
+        long = top_up_tags([], script="", profile=THERLA_BRO, suggest=lambda seed: [], short=False, quote=quote)
+        short = top_up_tags([], script="", profile=THERLA_BRO, suggest=lambda seed: [], quote=quote)
+        assert long["tags"] == standing
+        assert short["tags"] == [*standing, "yt", "shorts"]
+        assert long["added"] == short["added"] == [{"tag": tag, "seed": STANDING_SEED} for tag in standing]
+        assert long["notes"] == short["notes"]
+
+
+def test_therla_bro_long_video_is_still_searched_with_facts():
+    asked, suggest = asking(OTTER_SUGGESTIONS)
+    result = top_up_tags(OTTER_TAGS, **OTTER, profile=THERLA_BRO, suggest=suggest, short=False)
+    assert "sea otter facts" in asked and "quotes" not in words_of(asked)
+    assert result["tags"][:4] == OTTER_TAGS[:-2]
+    assert "sea otter facts" in result["tags"] and 9 <= len(result["tags"]) <= 11
+    assert not {"yt", "shorts"} & set(result["tags"])
+    assert result["notes"] == [LEFT_OUT, "Added 6 tags from YouTube's search suggestions about this video."]

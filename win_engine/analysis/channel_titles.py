@@ -326,9 +326,16 @@ def _add_question_mark(text: str) -> str:
 
 
 def _pick_emoji(rule: dict, texts: list[str]) -> str:
-    """The first text that holds a listed word decides; the title is the first text."""
+    """The first text that holds a listed word decides; the title is the first text.
+
+    With ``"read": "title"`` only the title is read. A word of the script says
+    what one scene shows, not what the video is about: one "midnight" in a
+    film about silence between friends put fireworks on every title.
+    """
     by_word = rule.get("by_word")
     if isinstance(by_word, dict):
+        if str(rule.get("read") or "").strip().lower() == "title":
+            texts = texts[:1]
         for text in texts:
             for word, emoji in by_word.items():
                 if emoji and _contains_word(text, str(word)):
@@ -448,7 +455,9 @@ def style_titles(
     ``profile["title"]`` holds the rules; a missing key turns that rule off.
     ``own_ideas`` are the creator's own titles and keep their wording. With the
     ``own_words`` rule the film's first line and its on-screen words join the
-    list. ``context`` is only read to choose an emoji.
+    list. ``context`` is only read to choose an emoji, and like the script and
+    the words on screen it is not read at all when the emoji rule says
+    ``"read": "title"``.
 
     Returns ``title`` (the best), ``titles`` (all, shaped, best first),
     ``origins`` (where each title came from, in the same order), ``moved_down``

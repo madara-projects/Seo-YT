@@ -225,3 +225,49 @@ def test_the_science_channels_quote_short_gets_its_own_length():
     prompt = writer_prompt("Therla Bro", exact_quote=QUOTE)
     assert LEAD_IS_THE_QUOTE.format(72) in prompt
     assert HOUSE_RULE.format(54) in prompt
+
+
+# --- 31 December 2026: a story film is not a quote Short, and no hour is ranked ---
+
+def _all_tags(tags):
+    return [tag for key in ("standing", "standing_quote", "standing_short") for tag in tags.get(key) or []]
+
+
+def test_kind_of_lost_keeps_its_quote_rules_for_quote_videos_only():
+    tags, description = KIND_OF_LOST["tags"], KIND_OF_LOST["description"]
+    assert tags["seed_extra_quote"] == ["quotes"] and "quotes" not in tags["seed_extra"]
+    assert tags["standing_quote"] and all("quotes" in tag for tag in tags["standing_quote"])
+    assert not any("quote" in tag for tag in [*tags["standing"], *tags["standing_short"]])
+    assert description["standing_hashtags_quote"] == ["#quotes"]
+    assert "#quotes" not in description["standing_hashtags"]
+    assert description["keep_ending_back"] is True
+
+
+@pytest.mark.parametrize("profile", PROFILES, ids=lambda profile: profile["key"])
+def test_a_tag_that_says_shorts_is_kept_for_shorts(profile):
+    tags = profile["tags"]
+    assert not any("shorts" in tag.split() for tag in [*tags["standing"], *(tags.get("standing_quote") or [])])
+    assert len(set(_all_tags(tags))) == len(_all_tags(tags))
+
+
+def test_kind_of_lost_reads_the_emoji_from_the_title_alone():
+    emoji = KIND_OF_LOST["title"]["emoji"]
+    assert emoji["read"] == "title"
+    assert "midnight" not in emoji["by_word"] and emoji["by_word"]["new year"] == "🎆"
+
+
+@pytest.mark.parametrize("profile", PROFILES, ids=lambda profile: profile["key"])
+def test_no_slot_ranks_an_hour_on_a_few_films(profile):
+    for slot in profile["timing"]["slots"]:
+        why = slot["why"].lower()
+        assert not re.search(r"\b(weak|best|dead|started well|strong)\b", why)
+        assert "too few films" in why
+
+
+def test_the_description_rule_reaches_the_writer_after_the_title_rule():
+    channel = channel_fields("Kind of Lost", None)
+    rules = with_channel_rules("No music names.", channel)
+    assert rules == f"No music names. {KIND_OF_LOST['title_rules']} {KIND_OF_LOST['description_rules']}"
+    assert "never tell how the story ends" in writer_prompt("Kind of Lost")
+    assert "description_rules" not in THERLA_BRO
+    assert with_channel_rules("", channel_fields("Therla Bro", None)) == THERLA_BRO["title_rules"]

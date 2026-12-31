@@ -45,32 +45,45 @@ KIND_OF_LOST: dict[str, Any] = {
         "digits": False,
         "emoji": {
             "default": "💔",
-            "by_word": {"peace": "❤️‍🩹", "midnight": "🎆", "mother": "🤍", "amma": "🤍", "tea": "☕", "friends": "🤍", "friendship": "🤍"},
+            # Only the title's own words choose the emoji. Read from the script, one "midnight" in a
+            # film about something else put fireworks on every title (31 December 2026).
+            "read": "title",
+            "by_word": {"peace": "❤️‍🩹", "new year": "🎆", "mother": "🤍", "amma": "🤍", "tea": "☕", "friends": "🤍", "friendship": "🤍"},
         },
     },
     "title_rules": (
         "Titles for this channel: under 50 characters; a question or a teasing line that speaks to 'you'; "
         "never the closing quote and never how the story ends."
     ),
-    "tags": {"min": 9, "max": 11, "fixed_last": FIXED_SHORT_TAGS, "seed_extra": ["quotes"],
-             # Tags that fit every video of this channel; they only fill places search suggestions leave empty.
-             "standing": ["emotional short story", "heart touching quotes", "relatable quotes",
-                          "deep quotes about life", "quotes about life", "emotional shorts", "sad quotes"]},
+    "description_rules": (
+        "Description for this channel: never tell how the story ends, and name nobody who appears only at the end."
+    ),
+    # This channel makes quote Shorts and story films (Shorts and long). The "_quote" lists are only
+    # for a video that is a quote, the "_short" list and "fixed_last" only for a Short: on 30 December
+    # 2026 a 4-minute story film got six quote tags, the tag "shorts" and "#shorts".
+    "tags": {"min": 9, "max": 11, "fixed_last": FIXED_SHORT_TAGS,
+             "seed_extra": [], "seed_extra_quote": ["quotes"],
+             # Standing tags only fill places search suggestions leave empty.
+             "standing_quote": ["heart touching quotes", "relatable quotes", "deep quotes about life",
+                                "quotes about life", "sad quotes"],
+             "standing": ["emotional short story"],
+             "standing_short": ["emotional shorts"]},
     "description": {"lead": "quote", "hashtags": 3, "shorts_first": True, "sources_label": "Sources:",
-                    "standing_hashtags": ["#quotes", "#feelings"]},
+                    "standing_hashtags_quote": ["#quotes"], "standing_hashtags": ["#feelings"],
+                    # A story's description leaves out the writer's sentences that tell the ending.
+                    "keep_ending_back": True},
     "timing": {
         "timezone": "Asia/Kolkata",
         "uploads_per_day": 1,
         "slots": [
-            # 30 December 2026: 22:00 is back. On 29 December the evening film was moved to 20:00 and a
-            # morning film was added at 09:00. Both started dead (5 views in the first hour, and none in
-            # almost two hours), although the viewers who did see the 20:00 film stayed. The channel's two
-            # best first hours (227 and 112 views) were both at 22:00. Three films are not proof, so the
-            # "why" says what was seen and no more.
+            # 31 December 2026: the "why" no longer ranks the hours. On 30 December it said 8 PM and 9 AM
+            # were "tried and weak" and 10 PM had the best starts; that day's 10 PM film then got 1 view in
+            # its first hour, so the hour did not explain the starts. 22:00 stays as the one planned time,
+            # and the "why" lists what was seen, with how few films it is.
             {"label": "Night", "time": "22:00",
-             "why": "The hour of this channel's two best first hours so far (227 and 112 views in hour one). "
-                    "Tried and weak on 29 and 30 December 2026: 8 PM (5 views in the first hour) and 9 AM "
-                    "(none in almost two hours)."},
+             "why": "First-hour views of films published at 10 PM so far: 227, 112 and 1 (the 1 on 30 December "
+                    "2026). One film at 8 PM got 5, and one at 9 AM got none in almost two hours. That is too "
+                    "few films to say which hour is better."},
         ],
     },
     "notes": [
@@ -115,10 +128,12 @@ THERLA_BRO: dict[str, Any] = {
         "uploads_per_day": 1,
         "slots": [
             # 30 December 2026: the morning slot (08:00) is gone. Its first film got 14 views in the first
-            # hour; the two films before it, both at 19:00, got 281 and 306.
+            # hour; the two films before it, both at 19:00, got 281 and 306. 31 December: one film does not
+            # make an hour weak, so the "why" lists the numbers and does not rank the hours.
             {"label": "Evening", "time": "19:00",
-             "why": "The hour where films started well (281 and 306 views in the first hour, the penguin film "
-                    "included). Tried and weak on 30 December 2026: 8 AM (14 views in the first hour)."},
+             "why": "First-hour views of the two films published at 7 PM: 281 and 306 (the penguin film "
+                    "included). One film at 8 AM on 30 December 2026 got 14. That is too few films to say "
+                    "which hour is better."},
         ],
     },
     "notes": [

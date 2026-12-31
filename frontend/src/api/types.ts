@@ -615,6 +615,10 @@ export interface ChannelTimingIdeas {
 /** The package shaped for one channel. Missing or `{}` on packages saved before it existed. */
 export interface ChannelPackage {
   profile?: { key: string; name: string; timezone: string };
+  /** "short" or "long": a long video gets no Shorts tags and no #shorts. */
+  format?: "short" | "long";
+  /** Whether the video was read as a quote Short; only then are a channel's quote tags used. */
+  quote?: boolean;
   /** The first choice. */
   title?: string;
   /** Every choice, best first. */
@@ -629,7 +633,7 @@ export interface ChannelPackage {
   hashtags?: string[];
   /** What was changed while arranging the description: a shortened body, a hashtag left out. */
   description_notes?: string[];
-  /** Topic tags, then the fixed tags "yt" and "shorts" last. */
+  /** Topic tags, then, for a Short only, the fixed tags "yt" and "shorts" last. */
   tags?: string[];
   /** The tags the tool added to fill the list, each with the search or standing list it came from. */
   tags_added?: { tag: string; seed: string }[];

@@ -44,6 +44,11 @@ VIDEOS = [
 NOW = datetime(2026, 12, 30, 9, 0, tzinfo=timezone.utc)
 
 
+STORY_NOTE = "Read as a story, not a quote, so this channel's quote tags and #quotes are not used."
+QUOTE_NOTE = "Read as a quote Short, so this channel's quote tags and #quotes are used."
+LONG_NOTE = "This is a long video, so it has no Shorts tags and no #shorts."
+
+
 def silent(seed):
     return []
 
@@ -76,14 +81,18 @@ def test_a_channel_without_a_profile_keeps_the_creators_constraints(channel):
 
 @pytest.mark.parametrize("channel, profile", [(LOST, KIND_OF_LOST), (THERLA, THERLA_BRO)])
 def test_the_channels_title_rules_follow_the_creators_constraints(channel, profile):
+    rules = channel_rules_text(channel)
+    assert rules.startswith(profile["title_rules"])
+    # The title rule, then the description rule when the channel has one.
+    assert rules == " ".join(filter(None, [profile["title_rules"], profile.get("description_rules", "")]))
     joined = with_channel_rules("No music names.", channel)
-    assert joined == f"No music names. {profile['title_rules']}"
-    assert with_channel_rules("", channel) == profile["title_rules"]
+    assert joined == f"No music names. {rules}"
+    assert with_channel_rules("", channel) == rules
     assert with_channel_rules(joined, channel) == joined
 
 
 def test_the_joined_constraints_never_pass_the_limit():
-    rules = KIND_OF_LOST["title_rules"]
+    rules = channel_rules_text(LOST)
     room = 1000 - len(rules) - 1
     assert len(with_channel_rules("a" * room, LOST)) == 1000
     assert with_channel_rules("a" * (room + 1), LOST) == "a" * (room + 1)
@@ -108,14 +117,16 @@ def test_the_story_channels_package_has_every_part():
     assert result["title"] == result["titles"][0]
     assert len(result["origins"]) == len(result["titles"]) >= 3
     assert len(result["title"]) <= 50
-    assert result["notes"] == KIND_OF_LOST["notes"]
+    # SCRIPT is a story that ends on a quote, so it is not read as a quote Short.
+    assert (result["format"], result["quote"]) == ("short", False)
+    assert result["notes"] == [*KIND_OF_LOST["notes"], STORY_NOTE]
     description = result["description"]
     assert description.startswith(QUOTE)
     assert description.endswith(CREDITS)
     assert "Sources: A sleep study, 2024" in description
     assert len(result["hashtags"]) == 3 and all(tag in description for tag in result["hashtags"])
     timing = result["timing_ideas"]
-    assert [slot["time_local"] for slot in timing["slots"]] == ["22:00"]  # the hour with the best first hours; 20:00 and 09:00 started dead on 29 and 30 December 2026
+    assert [slot["time_local"] for slot in timing["slots"]] == ["22:00"]  # the one planned time; no hour is ranked
     assert timing["plan"] and timing["verdict"]
     assert timing["uploads_per_day"] == 1 and timing["evidence_videos"] == 2
 
@@ -256,7 +267,7 @@ def test_a_broken_step_leaves_the_other_parts_and_a_note(monkeypatch, step, note
     assert set(result) == set(whole) == PACKAGE_KEYS
 
 
-PACKAGE_KEYS = {"profile", "title", "titles", "origins", "moved_down", "title_notes", "tags", "tags_added", "tag_notes",
+PACKAGE_KEYS = {"profile", "format", "quote", "title", "titles", "origins", "moved_down", "title_notes", "tags", "tags_added", "tag_notes",
                 "description", "hashtags", "description_notes", "timing_ideas", "notes"}
 
 
@@ -288,7 +299,7 @@ def test_every_step_broken_still_gives_every_key(monkeypatch):
     assert set(result) == PACKAGE_KEYS
     assert len(result["origins"]) == len(result["titles"]) == 3
     assert result["timing_ideas"] == {}
-    assert len(result["notes"]) == len(KIND_OF_LOST["notes"]) + 4
+    assert len(result["notes"]) == len(KIND_OF_LOST["notes"]) + 1 + 4  # the story note, then one for each step
 
 
 # --- when the plan starts ---
@@ -554,3 +565,117 @@ def test_uploads_a_day_run_from_none_to_six():
 
 def test_the_answer_has_a_place_for_the_channel_package():
     assert AnalyzeUploadResponse.model_fields["channel_package"].get_default(call_default_factory=True) == {}
+
+
+# --- a long video, a story and a quote (31 December 2026) ---
+
+# The film of 30 December: a 4-minute story for the quote channel. It got six quote tags, "shorts",
+# "#shorts", fireworks for the script's "midnight", and a description that named who wrote back.
+FILM = (
+    "I stopped texting first. I wanted to know who would notice. The first day, nothing. The second day, nothing. "
+    "By the weekend my phone had not lit up once. At midnight I made tea and stared at the screen. "
+    "I counted the people I used to write to every morning. Eleven names, and not one of them asked where I was. "
+    "On the eighth day two messages came. One was from my mother, and one was from Kabir."
+)
+FILM_PACKAGE = {
+    "title": "I stopped texting first",
+    "title_variants": ["Who notices when you stop texting first?", "The week my phone stayed dark"],
+    "description": ("One week without sending the first message.\n\n"
+                    "What happens when you stop being the one who writes first? "
+                    "In the end only his mother and Kabir wrote back."),
+    "tags": ["one sided friendship", "stopped texting first", "friendship story"],
+    "hashtags": ["#friendship", "#onesidedfriendship"],
+    "upload_timing": {"timezone": "Asia/Kolkata", "has_reliable_pattern": False},
+}
+
+
+def quote_suggestions(seed):
+    return [f"{seed} quotes", "one sided friendship quotes", "friends quotes", "one sided friendship story"]
+
+
+def film(**fields):
+    return build(FILM_PACKAGE, script=FILM, exact_quote="", suggest=quote_suggestions, **fields)
+
+
+def test_a_long_story_film_gets_no_shorts_labels_no_quote_tags_no_fireworks_and_no_ending():
+    result = film(short=False)
+    assert (result["format"], result["quote"]) == ("long", False)
+    assert result["notes"] == [*KIND_OF_LOST["notes"], LONG_NOTE, STORY_NOTE]
+    # 1. No quote tag, searched or standing.
+    assert result["tags"][:3] == FILM_PACKAGE["tags"]
+    assert not any("quote" in tag for tag in result["tags"])
+    assert not any("quote" in row["tag"] or "quotes" in row["seed"].split() for row in result["tags_added"])
+    # 2. No Shorts label.
+    assert not {"yt", "shorts", "emotional shorts"} & set(result["tags"])
+    assert "#shorts" not in result["hashtags"] and "#shorts" not in result["description"].lower()
+    assert "#quotes" not in result["hashtags"]
+    assert result["hashtags"][:2] == ["#friendship", "#onesidedfriendship"]
+    # 3. The script's "midnight" and "tea" choose no emoji.
+    assert result["titles"] and all(title.endswith("💔") for title in result["titles"])
+    # 4. The description does not say who wrote back.
+    assert "Kabir" not in result["description"] and "mother" not in result["description"]
+    assert "One week without sending the first message." in result["description"]
+    assert any("how the film ends" in note for note in result["description_notes"])
+
+
+def test_the_same_story_as_a_short_keeps_its_shorts_labels_and_still_no_quote_tags():
+    result = film()
+    assert (result["format"], result["quote"]) == ("short", False)
+    assert result["notes"] == [*KIND_OF_LOST["notes"], STORY_NOTE]
+    assert result["tags"][-2:] == ["yt", "shorts"]
+    assert result["hashtags"][0] == "#shorts" and "#quotes" not in result["hashtags"]
+    assert not any("quote" in tag for tag in result["tags"])
+    assert "Kabir" not in result["description"]
+
+
+def test_a_quote_short_keeps_the_channels_quote_tags_and_hashtag():
+    asked = []
+
+    def suggest(seed):
+        asked.append(seed)
+        return []
+
+    package = {**PACKAGE, "tags": ["peace", "letting go"], "hashtags": []}
+    result = build(package, script=QUOTE, suggest=suggest)
+    assert (result["format"], result["quote"]) == ("short", True)
+    assert result["notes"] == [*KIND_OF_LOST["notes"], QUOTE_NOTE]
+    assert any(seed.endswith("quotes") for seed in asked)
+    assert set(KIND_OF_LOST["tags"]["standing_quote"]) <= set(result["tags"])
+    assert result["tags"][-2:] == ["yt", "shorts"]
+    assert result["hashtags"] == ["#shorts", "#quotes", "#feelings"]
+
+
+@pytest.mark.parametrize("script, quote, short, expected", [
+    (QUOTE, QUOTE, True, True),                                   # the script is the quote
+    (f"{QUOTE} - a note to myself, on a road at dusk", QUOTE, True, True),  # and a few words more
+    ("", QUOTE, True, True),                                      # only the quote was typed
+    (QUOTE, "", True, True),                                      # a standalone quote, typed as the script
+    (SCRIPT, QUOTE, True, False),                                 # a story that ends on the quote
+    (FILM, "", True, False),
+    (QUOTE, QUOTE, False, False),                                 # a long video is never a quote Short
+    ("", "", True, False),
+])
+def test_a_video_is_a_quote_only_when_its_script_is_the_quote(script, quote, short, expected):
+    assert module.is_quote_video(script, quote, short) is expected
+
+
+def test_the_science_channel_has_no_quote_note_and_a_long_video_of_it_no_shorts_labels():
+    package = {**PACKAGE, "title": "How does a penguin dad keep his egg alive?", "title_variants": [],
+               "tags": ["penguin", "emperor penguin"], "hashtags": ["#penguins"]}
+    script = "How does a penguin dad keep his egg alive? He holds it on his feet, off the ice."
+    short = build(package, THERLA, script=script, exact_quote="")
+    long = build(package, THERLA, script=script, exact_quote="", short=False)
+    assert short["notes"] == THERLA_BRO["notes"] and short["tags"][-2:] == ["yt", "shorts"]
+    assert long["notes"] == [*THERLA_BRO["notes"], LONG_NOTE]
+    assert not {"yt", "shorts"} & set(long["tags"]) and "#shorts" not in long["hashtags"]
+    assert long["hashtags"][0] == "#penguins"
+    assert long["title"].endswith("🐧")
+
+
+def test_the_route_says_whether_the_video_is_a_short(uploads):
+    for short, last in ((True, ["yt", "shorts"]), (False, None)):
+        made = with_channel_package(PACKAGE, payload=payload(), channel=LOST, settings=None, short=short)["channel_package"]
+        assert made["format"] == ("short" if short else "long")
+        assert (made["tags"][-2:] == last) if last else not {"yt", "shorts"} & set(made["tags"])
+    # Not told: a Short, as before.
+    assert with_channel_package(PACKAGE, payload=payload(), channel=LOST, settings=None)["channel_package"]["format"] == "short"
