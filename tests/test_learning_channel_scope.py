@@ -177,14 +177,15 @@ class ConnectedChannelScopeTests(_ChannelScopeFixture):
         summary = learning_summary(self.path, format_filter="youtube_shorts", language_filter="english")
         self.assertEqual(summary["sample_size"], 10)
         self.assertTrue(summary["learning_allowed"])
-        self.assertEqual(len(summary["best_videos"]), 3)
+        # Listed as plain facts; never sent to the writer as a pattern (round 2).
+        self.assertEqual((len(summary["top_videos"]), summary["best_videos"]), (3, []))
         self.assertEqual(self.store.cohort_analytics(format_filter="youtube_shorts", language_filter="english")["sample_size"], 10)
         baseline = self.baseline(old_links[0])
         self.assertEqual((baseline["sample_size"], baseline["unavailable_reason"]), (9, None))
         self.assertEqual(self.store.retention_learning_summary(format_filter="youtube_shorts", language_filter="english")["sample_size"], 10)
         self.assertEqual(len(self.store.recent_published_titles()), 10)
         channel_learning, prompt = self.writer_inputs()
-        self.assertEqual(len(channel_learning["best_videos"]), 3)
+        self.assertEqual((len(channel_learning["top_videos"]), channel_learning["best_videos"]), (3, []))
         self.assertIn("OLD video", prompt)
 
     def test_switching_channels_leaves_the_old_channel_out_of_learning(self):
@@ -213,7 +214,7 @@ class ConnectedChannelScopeTests(_ChannelScopeFixture):
         self.connect(OLD)
         summary = learning_summary(self.path, format_filter="youtube_shorts", language_filter="english")
         self.assertEqual(summary["sample_size"], 10)
-        self.assertEqual(len(summary["best_videos"]), 3)
+        self.assertEqual(len(summary["top_videos"]), 3)
         self.assertEqual(self.store.cohort_analytics(format_filter="youtube_shorts", language_filter="english")["sample_size"], 10)
         self.assertEqual(self.baseline(old_links[0])["sample_size"], 9)
         self.assertEqual(self.store.retention_learning_summary(format_filter="youtube_shorts", language_filter="english")["sample_size"], 10)

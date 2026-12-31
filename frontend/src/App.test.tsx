@@ -123,6 +123,7 @@ describe("App shell", () => {
     ["/ideas", "Ideas", "Backlog"],
     ["/watchlist", "Watchlist", "Watch something new"],
     ["/audits", "Audits", "Published videos"],
+    ["/video-check", "Video check", "Video to check"],
     ["/experiments", "Experiments", "Comparisons"],
   ])("renders the %s page", async (route, title, section) => {
     renderApp(route);

@@ -10,6 +10,7 @@ from typing import Any
 from win_engine.analysis.audit_experiment import AUDIT_RULE_VERSION, EXPERIMENT_RULE_VERSION, build_published_audit, compare_experiment
 from win_engine.feedback.evidence_policy import EARLY_SIGNAL_MIN_SAMPLES, mature_snapshot
 from win_engine.feedback.history_store import HistoryStore
+from win_engine.feedback.settings_store import read_description_footer
 
 
 STATUS_TRANSITIONS = {
@@ -149,7 +150,10 @@ class AuditExperimentStore:
             )
         except (ValueError, TypeError):
             cohort = {"sample_size": 0, "learning_allowed": False, "confidence_label": "Collecting evidence"}
-        return {"run": run, "link": link, "snapshots": snapshots, "linked_report": report, "comparable": comparable, "cohort": cohort, "idea": idea, "idea_research": idea_research, "demand_research": demand}
+        return {"run": run, "link": link, "snapshots": snapshots, "linked_report": report, "comparable": comparable, "cohort": cohort, "idea": idea, "idea_research": idea_research, "demand_research": demand,
+                # The creator's channel footer, so an audit compares the uploaded
+                # description without it (None when it cannot be read).
+                "description_footer": read_description_footer(self.history)}
 
     def create_experiment(self, values: dict[str, Any]) -> dict[str, Any]:
         now = datetime.now(timezone.utc).isoformat()

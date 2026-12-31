@@ -2,12 +2,14 @@ import { Check, Layers, ShieldAlert } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/common/Badge";
 import { CopyButton } from "@/components/common/CopyButton";
-import { EvidenceChip, type EvidenceTone } from "@/components/common/EvidenceChip";
+import { EvidenceChip } from "@/components/common/EvidenceChip";
 import { EmptyState } from "@/components/common/States";
 import { cn, displayValue } from "@/lib/utils";
 import { titleScoreText } from "@/lib/dashboardFormat";
-import { copyValue } from "@/lib/packages";
+import { titleCheckChip } from "@/lib/gate";
+import { copyValue, misleadingRiskView, thumbnailLineView, type RiskLevel } from "@/lib/packages";
 import { ThumbnailMock } from "./ThumbnailMock";
+import { ThumbnailNotes } from "./ThumbnailNotes";
 import type { PackageOption, SelectionStatus } from "@/api/types";
 
 function Fact({ label, value, note }: { label: string; value: string; note: string }) {
@@ -20,39 +22,23 @@ function Fact({ label, value, note }: { label: string; value: string; note: stri
   );
 }
 
-/** The final quality gate's verdict on a title. "Not evaluated" never reads as a pass. */
-function qualityCheck(status: string): { label: string; tone: EvidenceTone } {
-  switch (status.toLowerCase()) {
-    case "approved":
-      return { label: "Passed quality check", tone: "warn" };
-    case "rejected":
-      return { label: "Failed quality check", tone: "bad" };
-    default:
-      return { label: "Quality not checked", tone: "neutral" };
-  }
-}
-
-const RISK_STYLES: Record<"high" | "low" | "unchecked", { box: string; icon: string; text: string }> = {
-  high: {
-    box: "border-tone-bad-border bg-tone-bad-bg",
-    icon: "text-tone-bad",
-    text: "Misleading-risk check: high. The quality gate found a claim the script doesn't support; rewrite or avoid this title.",
-  },
-  low: {
-    box: "border-tone-warn-border bg-tone-warn-bg",
-    icon: "text-tone-warn",
-    text: "Misleading-risk check: low. This is a generated or local assessment and must be manually reviewed.",
-  },
-  unchecked: {
-    box: "border-border bg-muted/40",
-    icon: "text-muted-foreground",
-    text: "Misleading-risk check: not evaluated. No check ran on this title, so review it yourself before using it.",
-  },
+/** A high risk is a warning; a low one is information with its basis; anything else is neutral, never a pass. */
+const RISK_STYLES: Record<RiskLevel, { box: string; icon: string }> = {
+  high: { box: "border-tone-bad-border bg-tone-bad-bg", icon: "text-tone-bad" },
+  low: { box: "border-border bg-elevated", icon: "text-tone-info" },
+  unchecked: { box: "border-border bg-muted/40", icon: "text-muted-foreground" },
 };
 
-function riskStyle(risk: string) {
-  const key = risk.trim().toLowerCase();
-  return RISK_STYLES[key === "high" || key === "low" ? key : "unchecked"];
+/** The title's style and where that style is mostly seen: one fact when the two say the same thing. */
+function surfaceFacts(option: PackageOption): { label: string; value: string; note: string }[] {
+  const style = option.packageIntent.trim();
+  const seen = option.bestFor.trim();
+  const facts: { label: string; value: string; note: string }[] = [];
+  if (style && style.toLowerCase() !== seen.toLowerCase()) {
+    facts.push({ label: "Title style", value: style, note: "From the title's wording" });
+  }
+  if (seen) facts.push({ label: "Mostly seen in", value: seen, note: "Where this style is seen, not a forecast" });
+  return facts;
 }
 
 export function CompareStage({
@@ -85,8 +71,8 @@ export function CompareStage({
             Package options
           </h2>
           <p className="text-[0.8125rem] leading-relaxed text-muted-foreground">
-            Scores and best-for labels are local heuristics or generated suggestions. They are not
-            measured CTR, reach, or performance predictions.
+            The options differ in title and thumbnail text. The wording score and the style labels are
+            local heuristics read from the title&apos;s wording: none of them measures or forecasts clicks or views.
           </p>
         </div>
         <EvidenceChip
@@ -106,8 +92,10 @@ export function CompareStage({
         {options.map((option) => {
           const selected = option.id === chosenId;
           const recordable = option.packageId !== null;
-          const quality = qualityCheck(option.qualityStatus);
-          const risk = riskStyle(option.misleadingRisk);
+          const quality = titleCheckChip(option.qualityStatus);
+          const thumbnailLine = thumbnailLineView(option);
+          const risk = misleadingRiskView(option);
+          const riskStyle = RISK_STYLES[risk.level];
           return (
             <article
               key={option.id}
@@ -121,7 +109,7 @@ export function CompareStage({
               )}
             >
               <div className="relative p-3 pb-0">
-                <ThumbnailMock text={option.thumbnailText} />
+                <ThumbnailMock text={thumbnailLine.text} />
                 <div className="absolute left-5 top-5 flex flex-wrap gap-1.5">
                   <Badge variant="solid" className="bg-black/70 text-white backdrop-blur">
                     {option.label}
@@ -157,41 +145,50 @@ export function CompareStage({
 
                 <div className="grid grid-cols-2 gap-3 rounded-xl border border-border/80 bg-elevated p-3">
                   <Fact
-                    label="Title quality"
+                    label="Title wording"
                     value={titleScoreText(option.titleQualityScore)}
-                    note="Local heuristic"
+                    note="Wording heuristic"
                   />
                   <Fact label="Approach" value={displayValue(option.approach)} note="Generated" />
-                  <Fact
-                    label="Package intent"
-                    value={displayValue(option.packageIntent)}
-                    note="Generated"
-                  />
-                  <Fact label="Best for" value={displayValue(option.bestFor)} note="Generated" />
+                  {surfaceFacts(option).map((fact) => (
+                    <Fact key={fact.label} label={fact.label} value={fact.value} note={fact.note} />
+                  ))}
                 </div>
 
-                <div className="space-y-1">
-                  <p className="text-xs font-medium text-foreground">Why suggested</p>
-                  <p className="text-[0.8125rem] leading-relaxed text-muted-foreground">
-                    {option.whySuggested}
-                  </p>
-                </div>
+                {/* The backend says what the title does, or sends nothing: then nothing is shown. */}
+                {option.whySuggested ? (
+                  <div className="space-y-1" data-testid="what-title-does">
+                    <p className="text-xs font-medium text-foreground">What this title does</p>
+                    <p className="text-[0.8125rem] leading-relaxed text-muted-foreground">
+                      {option.whySuggested}
+                    </p>
+                  </div>
+                ) : null}
 
                 <div className="space-y-1">
                   <p className="text-xs font-medium text-foreground">Thumbnail direction</p>
                   <p className="text-[0.8125rem] leading-relaxed text-muted-foreground">
                     {displayValue(option.thumbnailVisual)}
-                    {option.thumbnailText ? ` · Text: ${option.thumbnailText}` : ""}
+                    {thumbnailLine.suggested ? ` · Text: ${thumbnailLine.text}` : ""}
+                    {thumbnailLine.sourceLabel ? ` (${thumbnailLine.sourceLabel})` : ""}
                   </p>
+                  {thumbnailLine.suggested ? null : (
+                    <p className="text-xs leading-relaxed text-muted-foreground" data-testid="thumbnail-line-none">
+                      {thumbnailLine.emptyLabel}
+                    </p>
+                  )}
+                  <ThumbnailNotes option={option} />
                 </div>
 
                 <p
+                  data-testid="misleading-risk"
+                  data-risk={risk.level}
                   className={cn(
                     "mt-auto flex gap-2 rounded-xl border px-3 py-2.5 text-[0.6875rem] leading-relaxed text-foreground",
-                    risk.box,
+                    riskStyle.box,
                   )}
                 >
-                  <ShieldAlert className={cn("mt-px size-3.5 shrink-0", risk.icon)} aria-hidden="true" />
+                  <ShieldAlert className={cn("mt-px size-3.5 shrink-0", riskStyle.icon)} aria-hidden="true" />
                   <span>{risk.text}</span>
                 </p>
               </div>

@@ -1,5 +1,6 @@
 import { useMutation, useQuery, useQueryClient, type QueryClient } from "@tanstack/react-query";
 import { apiRequest } from "@/api/client";
+import type { DescriptionFooterSetting } from "@/api/descriptionFooterTypes";
 import type {
   ChannelStatus,
   ChannelSyncData,
@@ -9,7 +10,7 @@ import type {
   LiveDiagnostics,
   SettingsStatus,
 } from "@/api/systemTypes";
-import { historyKeys, mutationKeys, systemKeys } from "./queryKeys";
+import { aiShortsKeys, historyKeys, mutationKeys, systemKeys } from "./queryKeys";
 
 /**
  * Settings, sync and channel data access.
@@ -124,6 +125,37 @@ export function useDisconnectChannel() {
     mutationFn: () =>
       apiRequest<{ disconnected?: boolean }>("/youtube/channel/disconnect", { method: "POST" }),
     onSettled: () => invalidateChannelViews(queryClient),
+  });
+}
+
+export function useDescriptionFooter() {
+  return useQuery({
+    queryKey: systemKeys.descriptionFooter,
+    queryFn: ({ signal }) =>
+      apiRequest<DescriptionFooterSetting>("/api/settings/description-footer", { signal }),
+  });
+}
+
+/**
+ * Saves the channel footer ("" removes it). The server adds the footer to
+ * every package description when the package is read, so an open package in
+ * History or AI Shorts is read again to copy the new footer. A package
+ * already on the Creator page keeps the footer it was generated with until it
+ * is generated or opened again.
+ */
+export function useSaveDescriptionFooter() {
+  const queryClient = useQueryClient();
+  return useMutation<DescriptionFooterSetting, unknown, string>({
+    mutationFn: (footer) =>
+      apiRequest<DescriptionFooterSetting>("/api/settings/description-footer", {
+        method: "PUT",
+        body: { footer },
+      }),
+    onSuccess: (saved) => {
+      queryClient.setQueryData(systemKeys.descriptionFooter, saved);
+      void queryClient.invalidateQueries({ queryKey: historyKeys.runDetails() });
+      void queryClient.invalidateQueries({ queryKey: aiShortsKeys.planDetails() });
+    },
   });
 }
 

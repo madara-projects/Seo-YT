@@ -32,6 +32,9 @@ import {
   useUpdateIdeaStatus,
 } from "@/hooks/useIdeas";
 import { formatDuration, useElapsedSeconds } from "@/hooks/useElapsed";
+import { TargetChannelPicker } from "@/components/creator/TargetChannelField";
+import { useTargetChannelChoice } from "@/hooks/useTargetChannel";
+import { targetChannelBlocker, targetChannelValue } from "@/lib/targetChannel";
 import { useRecordActivity } from "@/hooks/useRecordActivity";
 import { relativeTime } from "@/lib/format";
 import { historyDate, withReadableDates } from "@/lib/historyFormat";
@@ -247,6 +250,9 @@ function IdeaActionBar({ idea }: { idea: Idea }) {
   const runId = (generated?.data as IdeaGenerateResponse | undefined)?.analysis?.history_run_id;
   const checked = activity.latestOf("demand");
   const demandId = (checked?.data as IdeaDemandResponse | undefined)?.research?.id ?? null;
+  // Which channel the package is for; "Another channel" needs its name before Generate can run.
+  const [channel, setChannel] = useTargetChannelChoice();
+  const channelBlocker = targetChannelBlocker(channel);
 
   const run = async (action: () => Promise<void>, fallback: string) => {
     try {
@@ -271,7 +277,7 @@ function IdeaActionBar({ idea }: { idea: Idea }) {
 
   const onGenerate = () =>
     run(async () => {
-      await generate.mutateAsync(idea.id);
+      await generate.mutateAsync({ id: idea.id, target_channel: targetChannelValue(channel) });
       toast.success("Package generated and saved to History.");
     }, FAILURES.generate!);
 
@@ -304,7 +310,11 @@ function IdeaActionBar({ idea }: { idea: Idea }) {
           {pendingAction === "demand" ? <Loader2 className="animate-spin" aria-hidden="true" /> : <TrendingUp aria-hidden="true" />}
           {pendingAction === "demand" ? "Checking…" : "Check demand"}
         </Button>
-        <Button variant="gradient" onClick={() => void onGenerate()} disabled={busy || !actions.canGenerate}>
+        <Button
+          variant="gradient"
+          onClick={() => void onGenerate()}
+          disabled={busy || !actions.canGenerate || Boolean(channelBlocker)}
+        >
           {pendingAction === "generate" ? <Loader2 className="animate-spin" aria-hidden="true" /> : <Sparkles aria-hidden="true" />}
           {pendingAction === "generate" ? "Generating…" : idea.analysis_run_id ? "Generate again" : "Generate package"}
         </Button>
@@ -312,6 +322,17 @@ function IdeaActionBar({ idea }: { idea: Idea }) {
       <p className="text-xs leading-relaxed text-muted-foreground" aria-live="polite">
         {note}
       </p>
+      {actions.canGenerate ? (
+        <TargetChannelPicker
+          compact
+          idPrefix={`idea-${idea.id}-channel`}
+          choice={channel}
+          onChange={setChannel}
+          error={channelBlocker ?? undefined}
+          disabled={busy}
+          className="border-t border-border pt-3"
+        />
+      ) : null}
 
       <div className="flex flex-wrap items-center gap-2 border-t border-border pt-3">
         {actions.canMarkScripted ? (

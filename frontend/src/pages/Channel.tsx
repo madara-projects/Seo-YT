@@ -33,6 +33,7 @@ import {
   ChannelSetupNeeded,
   ConnectChannelCard,
   OAuthNoticeBanner,
+  ReconnectChannelNotice,
 } from "@/components/channel/ChannelConnection";
 import { PeriodComparison } from "@/components/channel/PeriodComparison";
 import { UploadsChart } from "@/components/channel/UploadsChart";
@@ -46,9 +47,18 @@ import { apiErrorMessage, apiRequestId, formatApiError } from "@/api/client";
 import { asArray, cn, formatNumber } from "@/lib/utils";
 import { formatCompact, formatMinutes, formatSeconds, initialOf, relativeTime, viewsAsOf } from "@/lib/format";
 import { historyDate, shortDate } from "@/lib/historyFormat";
-import { hasMetrics, periodComparison, youtubeChannelUrl } from "@/lib/channelFormat";
+import {
+  analyticsNotYetReported,
+  hasMetrics,
+  learningExamples,
+  learningVideoMeasure,
+  needsReconnect,
+  periodComparison,
+  signInRefusedAt,
+  youtubeChannelUrl,
+} from "@/lib/channelFormat";
 import { windowLabel } from "@/lib/auditFormat";
-import type { ChannelSyncData, ChannelVideo, LearningVideo } from "@/api/systemTypes";
+import type { ChannelSyncData, ChannelVideo, VideoLearning } from "@/api/systemTypes";
 import type { PublishedVideoLink } from "@/api/historyTypes";
 
 /** Refresh once per app session when the stored sync is older than this. */
@@ -59,9 +69,12 @@ const autoRefreshed = new WeakSet<object>();
 function ChannelBanner({
   data,
   syncedAt,
+  stale = false,
 }: {
   data: ChannelSyncData;
   syncedAt?: string;
+  /** Google refused the saved sign-in: the sync is the last one, not a current one. */
+  stale?: boolean;
 }) {
   const channel = data.channel ?? {};
   const title = channel.title || "YouTube channel";
@@ -94,8 +107,14 @@ function ChannelBanner({
             <p className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
               <span className="inline-flex items-center gap-1">
                 <RefreshCw className="size-3" aria-hidden="true" />
-                Synced {relativeTime(syncedAt)}
-                {syncedAt ? ` · ${historyDate(syncedAt)}` : ""}
+                {stale ? (
+                  `Last synced ${historyDate(syncedAt)} · not current`
+                ) : (
+                  <>
+                    Synced {relativeTime(syncedAt)}
+                    {syncedAt ? ` · ${historyDate(syncedAt)}` : ""}
+                  </>
+                )}
               </span>
               {period.start && period.end ? (
                 <span className="inline-flex items-center gap-1">
@@ -187,7 +206,7 @@ function ChannelLearning() {
   return (
     <LearningPanel
       title="Learning from linked packages"
-      description="Which packaging worked, once enough linked videos have matured."
+      description="How your linked packages did, once enough linked videos have matured. An association, not a cause."
       sampleLabel="Comparable linked videos"
       data={cohorts.data}
       isPending={cohorts.isPending}
@@ -196,23 +215,48 @@ function ChannelLearning() {
   );
 }
 
-function BestVideos({ videos }: { videos: LearningVideo[] }) {
-  if (!videos.length) return null;
+/**
+ * Example videos under channel learning: the newest compared ones and the top
+ * of the compared list, each under the backend's own label for what it is.
+ * Each video shows the figure it was compared on.
+ */
+function LearningExampleVideos({ learning }: { learning: VideoLearning | undefined }) {
+  const groups = learningExamples(learning);
+  if (!groups.length) return null;
   return (
-    <ul className="space-y-2">
-      {videos.map((video, index) => (
-        <li key={video.video_id ?? index} className="flex items-center gap-3 rounded-xl border border-border bg-elevated p-2.5">
-          <VideoThumb videoId={video.video_id} className="w-20" />
-          <div className="min-w-0 flex-1">
-            <p className="truncate text-[0.8125rem] font-medium text-foreground">{video.title || "Untitled"}</p>
-            <p className="numeric text-xs text-muted-foreground">
-              {formatNumber(video.views_per_day)} views/day · {video.snapshot_window ?? "window unknown"}
+    <>
+      {groups.map((group) => (
+        <Panel key={group.kind} icon={GraduationCap} iconTone="neutral" title={group.heading} headingLevel={3}>
+          <div className="space-y-2.5" data-testid="learning-examples" data-examples={group.kind}>
+            <p className="text-xs leading-relaxed text-muted-foreground" data-testid="examples-label">
+              <span className="font-medium text-foreground">{sentenceCase(group.label)}.</span> {group.note}
             </p>
+            <ul className="space-y-2">
+              {group.videos.map((video, index) => (
+                <li
+                  key={video.video_id ?? index}
+                  className="flex items-center gap-3 rounded-xl border border-border bg-elevated p-2.5"
+                >
+                  <VideoThumb videoId={video.video_id} className="w-20" />
+                  <div className="min-w-0 flex-1">
+                    <p className="truncate text-[0.8125rem] font-medium text-foreground">{video.title || "Untitled"}</p>
+                    <p className="numeric text-xs text-muted-foreground">
+                      {learningVideoMeasure(video, learning)} · {video.snapshot_window ?? "window unknown"}
+                    </p>
+                  </div>
+                </li>
+              ))}
+            </ul>
           </div>
-        </li>
+        </Panel>
       ))}
-    </ul>
+    </>
   );
+}
+
+function sentenceCase(text: string): string {
+  const trimmed = text.trim().replace(/[.\s]+$/, "");
+  return trimmed.charAt(0).toLocaleUpperCase() + trimmed.slice(1);
 }
 
 function LinkedPackages() {
@@ -287,6 +331,8 @@ export default function ChannelPage() {
 
   const data = status.data;
   const connected = Boolean(data?.connected);
+  // A token is stored but Google refused it: nothing can sync until a reconnect.
+  const reconnect = needsReconnect(data);
   const sync = data?.latest_sync ?? null;
   const syncData = sync?.data;
   const syncedAt = sync?.synced_at;
@@ -302,15 +348,17 @@ export default function ChannelPage() {
 
   // Like the classic dashboard: bring stale numbers up to date once per
   // session (see the README). Never while a refresh is already running, so
-  // opening this page during one from Settings can't start a second.
+  // opening this page during one from Settings can't start a second. Not
+  // while Google refuses the saved sign-in either: it would only be refused
+  // again, with an error toast on every visit.
   useEffect(() => {
-    if (!connected || autoRefreshed.has(queryClient)) return;
+    if (!connected || reconnect || autoRefreshed.has(queryClient)) return;
     if (queryClient.isMutating({ mutationKey: mutationKeys.channelRefresh }) > 0) return;
     const age = syncedAt ? Date.now() - new Date(syncedAt).getTime() : Infinity;
     if (!(age > STALE_AFTER_MS)) return;
     autoRefreshed.add(queryClient);
     startRefresh().catch((error: unknown) => toast.error(formatApiError(error, "YouTube refresh failed.")));
-  }, [connected, syncedAt, queryClient, startRefresh]);
+  }, [connected, reconnect, syncedAt, queryClient, startRefresh]);
 
   const videos = asArray<ChannelVideo>(syncData?.recent_videos?.rows);
   const current = syncData?.current_28_days;
@@ -319,6 +367,9 @@ export default function ChannelPage() {
   const metric = (key: string) => comparison.find((item) => item.key === key);
   const channelUrl = youtubeChannelUrl(syncData?.channel?.id ?? data?.channel?.id);
   const analyticsAvailable = hasMetrics(current);
+  // Every upload is newer than the days Analytics has reported: a 0 is "not yet", not a result.
+  const awaitingAnalytics = analyticsNotYetReported(syncData?.period, videos);
+  const reportedTo = syncData?.period?.end ? shortDate(syncData.period.end) : "";
   // Parts of the last sync that YouTube refused or never answered.
   const failed = new Set(asArray<string>(syncData?.partial_failures));
   const uploadsFailed = (
@@ -328,12 +379,21 @@ export default function ChannelPage() {
     </UnavailableNote>
   );
 
+  // Data API counts are current only while the sign-in works.
+  const countsNote = reconnect ? "are from the same last sync" : "come from the Data API and are current";
+  const reconnectNotice = (
+    <ReconnectChannelNotice returnTo="/channel" refusedAt={signInRefusedAt(data)} lastSyncedAt={syncData ? syncedAt : null} />
+  );
+
   const actions = connected ? (
     <>
-      <Button onClick={() => void onRefresh()} disabled={refreshing}>
-        <RefreshCw className={cn(refreshing && "animate-spin")} aria-hidden="true" />
-        {refreshing ? "Refreshing…" : "Refresh analytics"}
-      </Button>
+      {/* A refresh with a refused sign-in can only fail; the notice below offers the reconnect. */}
+      {reconnect ? null : (
+        <Button onClick={() => void onRefresh()} disabled={refreshing}>
+          <RefreshCw className={cn(refreshing && "animate-spin")} aria-hidden="true" />
+          {refreshing ? "Refreshing…" : "Refresh analytics"}
+        </Button>
+      )}
       {channelUrl ? (
         <Button variant="outline" asChild>
           <a href={channelUrl} target="_blank" rel="noreferrer">
@@ -404,6 +464,8 @@ export default function ChannelPage() {
             <ConnectChannelCard returnTo="/channel" />
             <ConnectedPreview />
           </>
+        ) : reconnect && !syncData ? (
+          reconnectNotice
         ) : !syncData ? (
           <EmptyState
             icon={RefreshCw}
@@ -418,18 +480,20 @@ export default function ChannelPage() {
           />
         ) : (
           <>
-            <ChannelBanner data={syncData} syncedAt={syncedAt} />
+            {reconnect ? reconnectNotice : null}
+            <ChannelBanner data={syncData} syncedAt={syncedAt} stale={reconnect} />
 
             {analyticsAvailable ? (
               <section aria-label="Last 28 days" className="grid gap-5 sm:grid-cols-2 xl:grid-cols-4">
                 {kpis.map((kpi) => {
                   const item = metric(kpi.key);
+                  const notYet = awaitingAnalytics && item?.current === 0;
                   return (
                     <StatCard
                       key={kpi.key}
                       label={`${kpi.label} (28 days)`}
                       icon={kpi.icon}
-                      value={kpi.value(item?.current ?? null)}
+                      value={notYet ? "No analytics yet" : kpi.value(item?.current ?? null)}
                       footer={
                         <Delta
                           value={item?.change ?? null}
@@ -442,7 +506,11 @@ export default function ChannelPage() {
                           }
                         />
                       }
-                      caption="YouTube Analytics, processed days only."
+                      caption={
+                        notYet
+                          ? `YouTube Analytics has reported up to ${reportedTo}, and every upload in the last sync is newer, so this period holds nothing for them yet.`
+                          : "YouTube Analytics, processed days only."
+                      }
                       tone="info"
                       toneLabel="YouTube data"
                     />
@@ -452,14 +520,14 @@ export default function ChannelPage() {
             ) : failed.has("analytics") ? (
               <UnavailableNote>
                 YouTube Analytics could not be read during the last sync, usually because of a quota
-                limit or an outage. Refresh to try again; the channel counts above come from the Data
-                API and are current.
+                limit or an outage. {reconnect ? "Reconnect" : "Refresh"} to try again; the channel
+                counts above {countsNote}.
               </UnavailableNote>
             ) : (
               <UnavailableNote>
                 YouTube Analytics returned no totals for the last 28 days. This happens for new
                 channels and for a few minutes after the Analytics API is enabled; the subscriber
-                and upload counts above come from the Data API and are current.
+                and upload counts above {countsNote}.
               </UnavailableNote>
             )}
 
@@ -508,11 +576,7 @@ export default function ChannelPage() {
                 <div className="space-y-5">
                   <ChannelLearning />
                   <TrafficSourceLearning />
-                  {asArray<LearningVideo>(syncData.video_learning?.best_videos).length ? (
-                    <Panel icon={GraduationCap} title="Leading comparable videos" headingLevel={3}>
-                      <BestVideos videos={asArray<LearningVideo>(syncData.video_learning?.best_videos)} />
-                    </Panel>
-                  ) : null}
+                  <LearningExampleVideos learning={syncData.video_learning} />
                 </div>
                 <LinkedPackages />
               </div>

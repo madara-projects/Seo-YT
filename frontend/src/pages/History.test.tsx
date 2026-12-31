@@ -120,6 +120,36 @@ describe("HistoryPage", () => {
     expect(screen.getByText("Top AI Tools")).toBeInTheDocument();
   });
 
+  it("shows a small channel chip on a row that says which channel it was written for, and none otherwise", async () => {
+    fetchMock.mockImplementation(async () =>
+      jsonResponse({
+        runs: [
+          { ...RUNS[0], target_channel: "Therla Bro Facts", channel_scope: "other" },
+          { ...RUNS[1], target_channel: "", channel_scope: "connected" },
+          { ...RUNS[1], id: 3, title: "A third package", target_channel: "", channel_scope: "connected", channel_title: "Kind of Lost" },
+        ],
+      }),
+    );
+    renderPage();
+    await screen.findByText("Three Morning Habits");
+
+    const rows = screen.getAllByTestId("history-row");
+    const other = within(rows[0]!).getByTestId("history-row-channel");
+    expect(other).toHaveTextContent("For Therla Bro Facts");
+    expect(other).toHaveAttribute("data-other", "true");
+    expect(other).toHaveAttribute("title", "Written for another channel: the connected channel's history was not applied.");
+    // The connected channel with no name on the row: no chip is guessed.
+    expect(within(rows[1]!).queryByTestId("history-row-channel")).not.toBeInTheDocument();
+    expect(within(rows[2]!).getByTestId("history-row-channel")).toHaveTextContent("For Kind of Lost");
+    expect(within(rows[2]!).getByTestId("history-row-channel")).toHaveAttribute("data-other", "false");
+  });
+
+  it("shows no channel chip when the list does not return the channel", async () => {
+    renderPage();
+    await screen.findByText("Three Morning Habits");
+    expect(screen.queryByTestId("history-row-channel")).not.toBeInTheDocument();
+  });
+
   it("shows a distinct empty state for a search with no matches", async () => {
     const user = userEvent.setup();
     renderPage();

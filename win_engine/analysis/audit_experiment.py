@@ -9,6 +9,7 @@ from typing import Any
 
 from win_engine.analysis.text_tokens import is_word_character
 from win_engine.feedback.evidence_policy import EARLY_SIGNAL_MIN_SAMPLES, confidence_payload, mature_snapshot
+from win_engine.feedback.settings_store import without_description_footer
 
 
 AUDIT_RULE_VERSION = "phase8-audit-v1"
@@ -124,6 +125,14 @@ def build_published_audit(context: dict[str, Any]) -> dict[str, Any]:
     published = link.get("youtube_metadata") if isinstance(link.get("youtube_metadata"), dict) else {}
     published_available = bool(published and link.get("metadata_synced_at"))
     published_description = _text(published.get("description"))
+    # The creator's channel footer (Settings) is pasted under every generated
+    # description, so a published description ending with it is compared
+    # without it: otherwise every upload reads as "description changed", and
+    # a hashtag in the footer as an added hashtag. published_reality keeps the
+    # whole description as YouTube has it.
+    compared_description, footer_excluded = without_description_footer(
+        published_description, context.get("description_footer")
+    )
 
     generated = {
         "title": _text(package.get("title") or run.get("title")),
@@ -143,10 +152,18 @@ def build_published_audit(context: dict[str, Any]) -> dict[str, Any]:
         "tags": _items(published.get("tags")),
         "hashtags": _hashtags(published_description),
     }
+    compared_values = {
+        **published_values,
+        "description": compared_description or None,
+        "hashtags": _hashtags(compared_description),
+    }
     comparisons = [
-        _comparison(field, generated[field], selected_values[field], published_values[field], bool(selection), published_available)
+        _comparison(field, generated[field], selected_values[field], compared_values[field], bool(selection), published_available)
         for field in ("title", "description", "tags", "hashtags")
     ]
+    for item in comparisons:
+        if item["field"] in {"description", "hashtags"}:
+            item["description_footer_excluded"] = footer_excluded and published_available
 
     snapshots = context.get("snapshots") or []
     mature = [item for item in snapshots if mature_snapshot(item)]
@@ -233,7 +250,7 @@ def build_published_audit(context: dict[str, Any]) -> dict[str, Any]:
         "summary": {"state": summary_state, "message": "Historical intent, actual published metadata, and available observations are separated. No finding establishes causality."},
         "video": {"link_id": link.get("id"), "analysis_run_id": run.get("id"), "youtube_video_id": link.get("youtube_video_id"), "published_at": link.get("published_at"), "format": link.get("format"), "language": link.get("language"), "duration": published.get("duration"), "ownership_state": link.get("ownership_state"), "provenance": "verified_owned_video_link", "field_provenance": {"format": (context.get("comparable") or {}).get("sources", {}).get("format", "unknown"), "language": (context.get("comparable") or {}).get("sources", {}).get("language", "unknown"), "duration": "youtube_owned_metadata" if published.get("duration") else "unavailable"}},
         "intent": {"original_query": run.get("query"), "generated_package": generated, "selected_package": selected_values if selection else None, "selection_attribution": "creator_selected" if selection else "unknown", "selected_package_id": selection.get("generated_package_id") if selection else None},
-        "published_reality": {**published_values, "available": published_available, "captured_at": link.get("metadata_synced_at"), "provenance": "youtube_owned_metadata" if published_available else "unavailable"},
+        "published_reality": {**published_values, "description_footer_excluded": footer_excluded and published_available, "available": published_available, "captured_at": link.get("metadata_synced_at"), "provenance": "youtube_owned_metadata" if published_available else "unavailable"},
         "comparisons": comparisons,
         "before_publication": {"generation_quality": quality or {"status": "unavailable"}, "retention_assistant": retention or {"status": "unavailable"}, "selected_package_trace": selected or None, "idea": context.get("idea"), "idea_research": context.get("idea_research"), "demand_research": context.get("demand_research"), "watchlist_context": ((context.get("demand_research") or {}).get("evidence") or {}).get("matching_watchlist"), "personal_evidence": _personal_evidence(package), "provenance": "saved_historical_payloads_only"},
         "observed_performance": {"current": current, "completed_windows": mature, "latest_observation": observed, "linked_report_performance": report.get("performance"), "maturity": "mature_observation" if mature else "collecting_evidence" if snapshots else "unavailable", "causality": "not_established"},

@@ -293,7 +293,29 @@ class CloudSyncService:
             with connect_managed(self.settings.database_path) as connection:
                 pending_packages = int(connection.execute("SELECT COUNT(*) FROM cloud_sync_outbox").fetchone()[0])
                 pending_deletions = int(connection.execute("SELECT COUNT(*) FROM cloud_sync_tombstones WHERE pending = 1").fetchone()[0])
-                result["pending_uploads"] = pending_packages + pending_deletions
+                # The outbox is filled only when a run starts, and while the
+                # cloud is unreachable runs back off for up to
+                # cloud_sync_retry_max_seconds, so a package saved meanwhile was
+                # missing from the count: Settings showed "76 local, 74 synced,
+                # Pending changes 0" while offline. Packages no run has staged
+                # yet count too: those with no cloud mapping, and mapped ones
+                # never synced that are not queued.
+                #
+                # A package edited since its last sync is not counted until a run
+                # stages it (every run does, before it connects, so within one
+                # retry wait). Telling it apart here would mean building and
+                # hashing every payload on each Settings poll: analysis_runs has
+                # no updated_at, and the other rows' timestamps come from the
+                # clock of whichever device wrote them, so after a pull from a
+                # device whose clock runs ahead a timestamp test would report a
+                # pending change that never clears.
+                unstaged_packages = int(connection.execute(
+                    """SELECT COUNT(*) FROM analysis_runs r
+                       LEFT JOIN cloud_sync_packages p ON p.analysis_run_id = r.id
+                       WHERE (p.sync_uuid IS NULL OR p.last_synced_hash IS NULL)
+                         AND NOT EXISTS (SELECT 1 FROM cloud_sync_outbox o WHERE o.sync_uuid = p.sync_uuid)"""
+                ).fetchone()[0])
+                result["pending_uploads"] = pending_packages + unstaged_packages + pending_deletions
                 result["pending_deletions"] = pending_deletions
                 result["local_packages"] = int(connection.execute("SELECT COUNT(*) FROM analysis_runs").fetchone()[0])
                 result["mapped_packages"] = int(connection.execute("SELECT COUNT(*) FROM cloud_sync_packages").fetchone()[0])

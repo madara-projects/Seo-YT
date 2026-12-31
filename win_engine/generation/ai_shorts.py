@@ -13,10 +13,16 @@ What this path does not do, by design:
   Score needs research, so it is reported as unmeasured, never as 0. The tags
   are the phrases viewers search the quote's theme by (``ai_shorts_seo``),
   checked against YouTube's search suggestions, which cost no API quota.
-* No more than six Gemini calls per request: at most three for the planner and
-  three for the package (its writer, the writer's one repair, and the one
-  refinement that asks for missing title alternatives), each stage under its own ``gemini_client.request_budget``
-  with one shared deadline. A nested budget shares the outer allowance, so the
+* No more than seven Gemini calls per request: at most three for the planner
+  and four for the package (its writer, the writer's one repair, the one
+  refinement that asks for missing title alternatives, and the one model
+  review of the final copy), each stage under its own ``gemini_client.request_budget``
+  with one shared deadline. The review also reads the subject tags and
+  hashtags in that same call. When it rejects every title, the titles built
+  from the quote's own words are reviewed once more only if one of the four
+  calls is still unused; otherwise the package says they were not verified.
+  A description the review refuses is replaced by the exact quote with no
+  further call. A nested budget shares the outer allowance, so the
   route must not wrap this in the shared ``_gemini_budget`` decorator, which
   would replace the per-stage caps with the general allowance.
 """
@@ -42,7 +48,9 @@ logger = logging.getLogger(__name__)
 PLANNER_MAX_CALLS = 3
 # Two left no room for the writer's repair after a refinement or a retried
 # call: a live package fell back to the local writer with a single title.
-PACKAGE_MAX_CALLS = 3
+# The fourth is the model review of the final copy (llm.fidelity_judge):
+# without a call left for it no package could be verified, so none GREEN.
+PACKAGE_MAX_CALLS = 4
 MAX_GEMINI_CALLS = PLANNER_MAX_CALLS + PACKAGE_MAX_CALLS
 VIDEO_FORMAT = "youtube_shorts"
 RESEARCH_SKIPPED_WARNING = (
@@ -131,6 +139,7 @@ def creator_brief_for_quote(quote: str, plan: dict[str, Any], *, language: str, 
 
 def prepare_tags(
     history: HistoryStore, reading: dict[str, Any], *, quote: str, language: str, region: str,
+    channel: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """The reading with its theme phrases checked against YouTube search suggestions, before the writer runs.
 
@@ -141,7 +150,7 @@ def prepare_tags(
     """
     verified = verify_subject_tags(reading, quote=quote, language=language, region=region)
     try:
-        recent, _ = titles_of_other_videos(history, quote)
+        recent, _ = titles_of_other_videos(history, quote, channel=channel or None)
         # The emoji the last few AI Shorts led with is skipped while another
         # fits: 🌅 led four of sixteen in a row.
         recent_emojis = [
@@ -214,8 +223,14 @@ def generate_ai_short(
     mood_hint: str = "",
     region: str = "global",
     deadline_seconds: float | None = None,
+    channel: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Plan the Flow shots for a quote, write its lean package, save both, and return the saved plan.
+
+    ``channel`` holds the brief's channel fields (``target_channel``,
+    ``channel_scope`` and the channel's names, see creator_brief.channel_fields):
+    which channel the Short is for. A Short for another channel is compared
+    only with titles saved for that channel.
 
     The result is the saved plan exactly as ``GET /api/ai-shorts/plans/{id}``
     returns it: ``id``, ``analysis_run_id`` and ``created_at``, every key of the
@@ -252,7 +267,10 @@ def generate_ai_short(
     plan_parts = int(plan.get("parts") or parts)
 
     creator_brief = creator_brief_for_quote(quote, plan, language=language, region=region)
-    creator_brief["ai_shorts"] = prepare_tags(history, creator_brief["ai_shorts"], quote=quote, language=language, region=region)
+    if channel:
+        creator_brief.update(channel)
+    creator_brief["ai_shorts"] = prepare_tags(
+        history, creator_brief["ai_shorts"], quote=quote, language=language, region=region, channel=channel)
     context = {
         "language": language,
         "video_language": language,

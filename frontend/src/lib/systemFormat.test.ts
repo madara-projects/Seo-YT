@@ -38,6 +38,10 @@ describe("collectorState", () => {
   it("says what unconfigured means for the collector", () => {
     expect(collectorState("unconfigured")).toEqual({ label: "Channel not connected", tone: "warn" });
   });
+
+  it("says the collector is waiting for a reconnect after Google refused the sign-in", () => {
+    expect(collectorState("reconnect_required")).toEqual({ label: "Waiting for reconnect", tone: "warn" });
+  });
 });
 
 describe("geminiFailureLabel", () => {

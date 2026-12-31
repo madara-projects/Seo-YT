@@ -119,7 +119,9 @@ class ThumbnailTextTests(unittest.TestCase):
         )[0]
         self.assertEqual(package["thumbnail_visual"], brief["thumbnail_idea"])
         self.assertNotIn("SHOW ME", package["thumbnail_text"].upper())
-        self.assertTrue(package["thumbnail_text"].isupper())
+        # Round 2 (plan 8.3): this title is a label with no clause, and a tag is no line, so the
+        # package honestly carries none instead of "GALAXY S25 ULTRA BATTERY".
+        self.assertEqual((package["thumbnail_text"], package["thumbnail_source"]), ("", "none"))
 
 
 class TitleScoreTests(unittest.TestCase):

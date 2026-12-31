@@ -53,11 +53,13 @@ class LongFormLabelTests(unittest.TestCase):
         )
         self.assertEqual([item["package_intent"] for item in packages], ["Browse", "Search", "Browse"])
         self.assertEqual([item["discovery_surface"] for item in packages], ["Browse", "Search", "Browse"])
-        self.assertEqual([item["best_for"] for item in packages], [
-            "Browse / home and suggested viewers", "Search / new viewers", "Browse / home and suggested viewers",
-        ])
-        self.assertIn("words viewers type", packages[1]["why_click"])
-        self.assertNotIn("words viewers type", packages[0]["why_click"])
+        # A surface, never an audience ("new viewers") or a result.
+        self.assertEqual([item["best_for"] for item in packages], ["Home and suggested", "Search", "Home and suggested"])
+        # Round 2 (ROUND1 L6): a reason is one true sentence about its own title, or nothing. The list of
+        # quoted fragments ("“Parse CSV”") is gone, and a title with nothing specific to say says nothing.
+        self.assertEqual([item["why_click"] for item in packages],
+                         ["It keeps the key words of your opening line.", "", ""])
+        self.assertNotIn("“", str([item["why_click"] for item in packages]))
         self.assertNotIn("Existing audience", str(packages))
 
 
@@ -75,10 +77,14 @@ class ShortsLabelTests(unittest.TestCase):
             with self.subTest(title=item["title"]):
                 self.assertEqual(item["package_intent"], "Shorts feed")
                 self.assertEqual(item["discovery_surface"], "Shorts feed")
-                self.assertEqual(item["best_for"], "Shorts feed / relatable viewers")
+                self.assertEqual(item["best_for"], "Shorts feed")
                 self.assertNotIn("search", item["why_click"].casefold())
-                self.assertIn("feed", item["why_click"].casefold())
-        self.assertIn("background (rainy road with vehicles)", packages[0]["why_click"])
+                # No sentence about what the feed or YouTube "rewards": nothing supports one.
+                for claim in ("feed", "rewards", "algorithm", "ctr"):
+                    self.assertNotIn(claim, item["why_click"].casefold())
+        # Round 2 (ROUND1 L6): one sentence; the appended "The background (...) sets the mood." is gone.
+        self.assertEqual([item["why_click"] for item in packages],
+                         ["It keeps the quote's key words.", "It asks: “Why do people decide to misunderstand you?”"])
 
     def test_a_title_tagged_shorts_is_a_short_whatever_the_brief_says(self):
         self.assertEqual(package_intent_for_title(self.TITLES[0], {}), "Shorts feed")
@@ -109,10 +115,15 @@ class ThumbnailTextTests(unittest.TestCase):
             "Stop explaining yourself to people who decided to misunderstand you",
             "When you finally stop wasting energy explaining yourself",
         ]
-        for package in self.packages(titles):
+        built = self.packages(titles)
+        for package in built:
             words = " ".join(w for w in package["title"].upper().replace(",", "").split() if w not in {"THE", "A", "AN"})
             with self.subTest(title=package["title"]):
-                self.assertIn(f" {package['thumbnail_text']} ", f" {words} ")
+                self.assertIn(f" {package['thumbnail_text']} ".replace("  ", " "), f" {words} ")
+        # Round 2 (plan 8.3): only a complete clause is taken. The first and third titles have none
+        # ("the exhaustion of ...", "when you finally stop ...") and carry no line rather than a window.
+        self.assertEqual([(item["thumbnail_text"], item["thumbnail_source"]) for item in built],
+                         [("", "none"), ("STOP EXPLAINING YOURSELF", "title"), ("", "none")])
 
     def test_each_option_gets_its_own_thumbnail_text(self):
         titles = [
@@ -120,11 +131,17 @@ class ThumbnailTextTests(unittest.TestCase):
             "Sad love quotes that say what you never could",
             "Sad love quotes for anyone still waiting",
         ]
-        texts = [package["thumbnail_text"] for package in self.packages(titles, focus=["sad love quotes"])]
-        self.assertEqual(len(texts), 3)
-        self.assertEqual(len(set(texts)), 3, texts)
-        self.assertEqual(texts[0], "SAD LOVE QUOTES")
-        for text in texts:
+        # Round 2 (plan 8.3): a tag found in the title ("SAD LOVE QUOTES") is never a line, and these
+        # titles have no clause of their own, so each option's text is the writer's line for it.
+        self.assertEqual([package["thumbnail_text"] for package in self.packages(titles, focus=["sad love quotes"])],
+                         ["", "", ""])
+        lines = dict(zip(titles, ["3 AM AND STILL AWAKE", "SAD LOVE QUOTES", "STILL WAITING FOR YOU"]))
+        built = build_title_thumbnail_packages([{"title": title} for title in titles], SHORT, validated=True,
+                                               focus_phrases=["sad love quotes"], writer_lines=lines)
+        texts = [package["thumbnail_text"] for package in built]
+        self.assertEqual(texts, ["3 AM AND STILL AWAKE", "", "STILL WAITING FOR YOU"])
+        self.assertEqual([package["thumbnail_source"] for package in built], ["writer", "none", "writer"])
+        for text in filter(None, texts):
             self.assertTrue(2 <= len(text.split()) <= 5, text)
 
 

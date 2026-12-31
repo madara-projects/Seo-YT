@@ -19,6 +19,7 @@ from win_engine.api.app import create_app
 from win_engine.core.config import Settings
 from win_engine.core.schemas import RefreshPublishedVideoRequest
 from win_engine.feedback.history_store import HistoryStore
+from win_engine.feedback.migrations import ClosingConnection
 from win_engine.integrations import youtube_channel
 from win_engine.integrations.youtube_channel import YouTubeChannelService
 
@@ -148,7 +149,7 @@ class LinkedVideoRetryTests(unittest.TestCase):
 
     def _age_last_attempt(self, seconds: int) -> None:
         moment = (datetime.now(timezone.utc) - timedelta(seconds=seconds)).isoformat()
-        with sqlite3.connect(self.db_path) as connection:
+        with sqlite3.connect(self.db_path, factory=ClosingConnection) as connection:
             connection.execute(
                 "UPDATE video_performance_snapshots SET last_attempted_at = ? WHERE youtube_video_id = ?",
                 (moment, "retryvideo1"),
@@ -300,7 +301,7 @@ class LinkedVideoRetryTests(unittest.TestCase):
         self._exhaust("24h")
         later = PUBLISHED + timedelta(days=3)
         # A sync or a relink sets the time directly, so the metadata write sees no move.
-        with sqlite3.connect(self.db_path) as connection:
+        with sqlite3.connect(self.db_path, factory=ClosingConnection) as connection:
             connection.execute(
                 "UPDATE published_video_links SET published_at = ? WHERE id = ?", (_iso(later), self.link_id)
             )

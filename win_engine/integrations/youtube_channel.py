@@ -7,6 +7,7 @@ import logging
 import os
 import re
 import secrets
+import sqlite3
 import threading
 import time
 import urllib.error
@@ -75,6 +76,10 @@ _NOT_FOUND = "That video could not be found on YouTube. Check the link, and that
 # A YouTube call that failed on the way or was refused. A revoked grant
 # (RefreshError) is not one of these: the routes ask for a reconnect instead.
 _UPSTREAM_ERRORS = (ApiClientError, TransportError, OSError, HttpLib2Error)
+# Google's error code for a refused refresh ("invalid_grant", "invalid_scope"):
+# lower-case letters and underscores only, so no token text (tokens carry
+# digits, dots and slashes) can reach the database through it.
+_REFUSAL_CODE = re.compile(r"[a-z]+(?:_[a-z]+)*")
 # state → (expiry, PKCE code verifier). Several connect attempts may be in
 # flight (two tabs, a retry); each keeps its own entry until used or expired.
 _PENDING_STATES: dict[str, tuple[float, str]] = {}
@@ -155,6 +160,11 @@ def _outage(exc: BaseException) -> bool:
 class YouTubeChannelService:
     def __init__(self, settings: Settings) -> None:
         self.settings = settings
+        # The saved grant (its encrypted refresh token) this service last
+        # renewed. A refusal is recorded only against it: a collector run that
+        # began before a reconnect and then met the old grant's refusal must not
+        # mark the new connection as refused.
+        self._grant: str | None = None
         # Reuse the existing database initializer before reading connection tables.
         from win_engine.feedback.history_store import HistoryStore
         HistoryStore(settings.database_path)
@@ -162,13 +172,36 @@ class YouTubeChannelService:
     def status(self) -> dict[str, Any]:
         record = self._connection()
         configured = self._is_configured()
+        # `connected` means a token is stored, not that Google still accepts it.
+        # A Google Cloud app in "Testing" mode has its refresh tokens expire
+        # after 7 days: the channel kept showing "Connected" for a month while
+        # every sync was refused, so the refusal is reported beside it.
+        failed_at = self.auth_failed_at() if record else None
         return {
             "configured": configured,
             "connected": bool(record),
+            "reconnect_required": failed_at is not None,
+            "auth_failed_at": failed_at,
             "channel": {"id": record[1], "title": record[2], "connected_at": record[3]} if record else None,
             "latest_sync": self._history_store().latest_channel_sync(str(record[1] or "")) if record else None,
             "setup_message": None if configured else "Add YouTube OAuth client credentials and an encryption key to .env to connect your channel.",
         }
+
+    def auth_failed_at(self) -> str | None:
+        """When Google first refused the saved sign-in (ISO, UTC), or None while it works or none is saved."""
+        with self._connect() as connection:
+            row = connection.execute("SELECT auth_failed_at FROM youtube_channel_connection WHERE id = 1").fetchone()
+        return str(row[0]) if row and row[0] else None
+
+    def remember_refused_sign_in(self, exc: RefreshError) -> None:
+        """Record a refusal that reached a caller from inside a YouTube call.
+
+        _fresh_credentials records the refusals it meets itself; this is for an
+        access token that expired during a long pass and whose renewal Google
+        refused. A retryable failure (Google's token service was down) is not
+        a refusal and is not recorded.
+        """
+        self._record_auth_failure(exc, self._grant)
 
     def connected_channel_id(self) -> str | None:
         """The connected channel, or None when none is connected or it is not identified yet."""
@@ -753,7 +786,9 @@ class YouTubeChannelService:
             logger.warning("Traffic sources for the %s window failed: %s", label, _describe(exc))
             return "failed", None, "analytics_request_failed"
         except RefreshError as exc:
-            # The grant could not be renewed mid-pass: no bug, and no refusal of this report.
+            # The grant could not be renewed mid-pass: no bug, and no refusal of
+            # this report. If Google refused it, the connection asks for a reconnect.
+            self._record_auth_failure(exc, self._grant)
             logger.warning("Traffic sources for the %s window wait for the channel's authorization: %s", label, _describe(exc))
             return "failed", None, _TRAFFIC_AUTHORIZATION
         except Exception:
@@ -917,6 +952,8 @@ class YouTubeChannelService:
         try:
             credentials = self._fresh_credentials()
         except RefreshError as exc:
+            # _fresh_credentials has recorded the refusal either way: a grant
+            # Google refuses for its scopes cannot be renewed for anything else.
             if "invalid_scope" not in str(exc).lower():
                 raise
             return unavailable("missing_scope", "The YouTube connection lacks the Analytics permission. Connect again and allow it.")
@@ -987,32 +1024,86 @@ class YouTubeChannelService:
         except (InvalidToken, AttributeError) as exc:
             raise ValueError("Saved channel token cannot be read. Disconnect and connect again.") from exc
 
-    def _credentials(self) -> Credentials:
-        record = self._connection()
+    def _credentials(self, record=None) -> Credentials:
+        if record is None:
+            record = self._connection()
         if not record:
             raise ValueError("No YouTube channel is connected.")
         return Credentials(token=None, refresh_token=self._decrypt(record[0]), token_uri=_TOKEN_URI, client_id=self.settings.youtube_oauth_client_id, client_secret=self.settings.youtube_oauth_client_secret, scopes=_SCOPES)
 
     def _fresh_credentials(self) -> Credentials:
-        """Credentials with a new access token. A revoked grant raises RefreshError."""
-        credentials = self._credentials()
+        """Credentials with a new access token. A revoked grant raises RefreshError.
+
+        A refusal is remembered on the connection (status() then asks for a
+        reconnect) and a renewal that works clears it.
+        """
+        record = self._connection()
+        credentials = self._credentials(record)
+        grant = str(record[0]) if record else None
+        self._grant = grant
         try:
             credentials.refresh(Request())
         except RefreshError as exc:
             if not getattr(exc, "retryable", False):
+                self._record_auth_failure(exc, grant)
                 raise
             logger.warning("Google's token service failed: %s", _describe(exc))
             raise YouTubeUnavailable("Google's sign-in service is not responding. Try again shortly.", status_code=503) from exc
         except TransportError as exc:
             logger.warning("Google's token service could not be reached: %s", _describe(exc))
             raise _unavailable(exc) from exc
+        if grant is not None:
+            self._clear_auth_failure(grant)
         return credentials
+
+    def _record_auth_failure(self, exc: RefreshError, grant: str | None) -> None:
+        """Remember that Google refused the saved grant, then let the caller raise as before.
+
+        Only a refusal counts: a retryable failure was Google's token service
+        being down, which a reconnect cannot fix. The first refusal's time is
+        kept, so the interface can say since when nothing has synced. With a
+        `grant`, only that grant is marked; a row deleted meanwhile (a
+        disconnect) is simply not updated. A database problem is logged and
+        never replaces the refusal the caller is about to raise.
+        """
+        if getattr(exc, "retryable", False):
+            return
+        reason = _refusal_reason(exc)
+        query = (
+            "UPDATE youtube_channel_connection SET auth_failed_at = COALESCE(auth_failed_at, ?), "
+            "auth_failure_reason = ? WHERE id = 1"
+        )
+        params: list[str] = [datetime.now(timezone.utc).isoformat(), reason]
+        if grant is not None:
+            query += " AND encrypted_refresh_token = ?"
+            params.append(grant)
+        try:
+            with self._connect() as connection:
+                marked = connection.execute(query, params).rowcount
+        except sqlite3.Error as error:
+            logger.warning("A refused YouTube sign-in could not be recorded: %s", type(error).__name__)
+            return
+        if marked:
+            logger.warning("Google refused the saved YouTube sign-in (%s); the channel must be reconnected.", reason)
+
+    def _clear_auth_failure(self, grant: str) -> None:
+        """Forget a recorded refusal once the same grant renews again; the renewal itself stands either way."""
+        try:
+            with self._connect() as connection:
+                connection.execute(
+                    "UPDATE youtube_channel_connection SET auth_failed_at = NULL, auth_failure_reason = NULL "
+                    "WHERE id = 1 AND encrypted_refresh_token = ? AND auth_failed_at IS NOT NULL",
+                    (grant,),
+                )
+        except sqlite3.Error as error:
+            logger.warning("A cleared YouTube sign-in refusal could not be recorded: %s", type(error).__name__)
 
     def _save_connection(self, refresh_token: str, channel_id: str, title: str) -> None:
         encrypted = Fernet(self.settings.oauth_token_encryption_key.encode()).encrypt(refresh_token.encode()).decode()
         now = datetime.now(timezone.utc).isoformat()
+        # A new grant starts with no refusal: whatever Google refused before was the old one.
         with self._connect() as connection:
-            connection.execute("INSERT INTO youtube_channel_connection (id, encrypted_refresh_token, channel_id, channel_title, connected_at, updated_at) VALUES (1, ?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET encrypted_refresh_token=excluded.encrypted_refresh_token, channel_id=excluded.channel_id, channel_title=excluded.channel_title, updated_at=excluded.updated_at", (encrypted, channel_id, title, now, now))
+            connection.execute("INSERT INTO youtube_channel_connection (id, encrypted_refresh_token, channel_id, channel_title, connected_at, updated_at, auth_failed_at, auth_failure_reason) VALUES (1, ?, ?, ?, ?, ?, NULL, NULL) ON CONFLICT(id) DO UPDATE SET encrypted_refresh_token=excluded.encrypted_refresh_token, channel_id=excluded.channel_id, channel_title=excluded.channel_title, updated_at=excluded.updated_at, auth_failed_at=NULL, auth_failure_reason=NULL", (encrypted, channel_id, title, now, now))
 
     def _update_connection_channel(self, channel_id: str, title: str) -> None:
         """Fill in the channel of a token-only connection, and keep its title current."""
@@ -1069,6 +1160,20 @@ def _retention_refusal(exc: BaseException) -> tuple[str, str]:
     if status == 403 and upstream.status_code not in {429, 503} and "not enabled" not in str(upstream):
         return "not_channel_video", "YouTube refused the retention report for this video; it may not belong to the connected channel."
     return "api_error", str(upstream)
+
+
+def _refusal_reason(exc: RefreshError) -> str:
+    """Google's error code for a refused refresh, such as "invalid_grant"; never its message text.
+
+    google-auth raises RefreshError("invalid_grant: Token has been expired or
+    revoked.", {"error": "invalid_grant", ...}). Only the code is kept, and
+    anything that does not look like one becomes "refresh_refused".
+    """
+    data = exc.args[1] if len(exc.args) > 1 and isinstance(exc.args[1], dict) else {}
+    code = data.get("error")
+    if not isinstance(code, str) or not code:
+        code = str(exc.args[0] if exc.args else "").split(":", 1)[0].strip()
+    return code if len(code) <= 40 and _REFUSAL_CODE.fullmatch(code) else "refresh_refused"
 
 
 def _granted_scopes(credentials: Credentials, flow: Flow) -> set[str] | None:

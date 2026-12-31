@@ -1,7 +1,7 @@
 import type { EvidenceTone } from "@/components/common/EvidenceChip";
 import type { OpportunityBreakdown, OpportunityInput } from "@/api/opportunityTypes";
 import { savedAnalysesCaption } from "./dashboardFormat";
-import { asArray, asObject } from "./utils";
+import { asArray, asObject, formatNumber } from "./utils";
 
 /**
  * Opportunity Score wording and parsing.
@@ -125,9 +125,66 @@ export const RECOMMENDATION_LABEL: Record<string, string> = {
   retire: "Retire",
 };
 
+/**
+ * Why a linked video took no part in the calibration, as the words after its
+ * count ("2 without a completed snapshot"). The keys are
+ * score_calibration._EXCLUSION_REASONS.
+ */
 export const EXCLUSION_LABEL: Record<string, string> = {
   not_ownership_verified: "not ownership-verified",
   missing_format_or_language: "missing format or language",
   score_not_measured: "score not measured",
   no_completed_snapshot: "without a completed snapshot",
+  // The snapshot is complete, but nothing says how many hours of views it holds.
+  coverage_unknown: "with a snapshot that does not say how many hours it covers",
+  // Only Shorts: a Short is compared on its window's total, which needs a full day.
+  window_under_24_hours: "Shorts whose snapshot covers less than 24 hours",
 };
+
+/** The words for an exclusion reason; one this page does not know is shown in plain words, not as a key. */
+export function exclusionLabel(reason: unknown): string {
+  const key = String(reason ?? "").trim();
+  return EXCLUSION_LABEL[key] ?? (key.replace(/_/g, " ").trim() || "left out for another reason");
+}
+
+/**
+ * The heading over the groups' figures. The server's `outcome_label` names
+ * the measure and the window; when it is null or empty no measure is named,
+ * because a guessed one ("views") would be wrong for long-form videos.
+ */
+export function calibrationOutcomeHeading(outcomeLabel: unknown): string {
+  const label = typeof outcomeLabel === "string" ? outcomeLabel.trim() : "";
+  return label ? `${label}, by format and language` : "By format and language";
+}
+
+/** What a group's medians count, after the figure: "views" or "views per covered day". */
+const MEASURE_UNIT: Record<string, string> = {
+  window_total_views: "views",
+  views_per_covered_day: "views per covered day",
+};
+
+/**
+ * One half of a calibration group: "median 610 views (5)".
+ *
+ * The figure is `comparison_median`, the median the halves were compared on,
+ * with the unit of the group's own measure. A payload from before
+ * `comparison_median` was sent (no measure on the group either) shows the raw
+ * `median_views` as it did then. A measure this page does not know is named
+ * by the server's own label, and a missing median is "n/a", never 0.
+ */
+export function calibrationHalfText(
+  half: { sample_size?: unknown; median_views?: unknown; comparison_median?: unknown } | null | undefined,
+  group: { comparison_measure?: unknown; comparison_measure_label?: unknown } | null | undefined,
+): string {
+  const measure = typeof group?.comparison_measure === "string" ? group.comparison_measure.trim() : "";
+  const sentLabel = typeof group?.comparison_measure_label === "string" ? group.comparison_measure_label.trim() : "";
+  const older = !measure && half?.comparison_median === undefined;
+  const value = older ? half?.median_views : half?.comparison_median;
+  const unit = older ? "views" : MEASURE_UNIT[measure] ?? (sentLabel || "on the compared measure");
+  const figure =
+    typeof value === "number" && Number.isFinite(value)
+      ? // A per-day median under 100 keeps one decimal; larger figures are whole.
+        (Math.abs(value) < 100 ? Math.round(value * 10) / 10 : Math.round(value)).toLocaleString("en")
+      : "n/a";
+  return `median ${figure} ${unit} (${formatNumber(half?.sample_size, "n/a")})`;
+}

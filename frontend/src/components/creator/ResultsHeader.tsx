@@ -3,6 +3,7 @@ import { AlertTriangle, PenLine, Plus } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { EvidenceChip, type EvidenceTone } from "@/components/common/EvidenceChip";
+import type { ChannelScopeNote } from "@/lib/targetChannel";
 
 /** The first sentence or so of the idea, so the header names what was packaged. */
 function excerpt(script: string, max = 140): string {
@@ -21,6 +22,7 @@ export function ResultsHeader({
   languageText,
   writtenWithGemini,
   warnings,
+  channelNote,
   onEdit,
   onNew,
   onOpenResearch,
@@ -32,6 +34,8 @@ export function ResultsHeader({
   languageText: string;
   writtenWithGemini: boolean;
   warnings: string[];
+  /** Whether the connected channel's history was applied; absent on a run that never recorded it. */
+  channelNote?: ChannelScopeNote | null;
   onEdit: () => void;
   onNew: () => void;
   onOpenResearch: () => void;
@@ -68,6 +72,15 @@ export function ResultsHeader({
             <EvidenceChip tone="neutral">No research warnings</EvidenceChip>
           )}
         </div>
+        {channelNote ? (
+          <p
+            className="text-xs leading-relaxed text-muted-foreground"
+            data-testid="channel-scope"
+            data-applied={channelNote.applied ? "true" : "false"}
+          >
+            {channelNote.text}.{!channelNote.applied && channelNote.detail ? ` ${channelNote.detail}` : ""}
+          </p>
+        ) : null}
       </div>
       <div className="flex shrink-0 flex-wrap gap-2">
         <Button type="button" variant="outline" size="sm" onClick={onEdit}>

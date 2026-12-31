@@ -1,0 +1,2513 @@
+{
+ "version": 1,
+ "about": "Labelled evaluation set for the model review (win_engine/llm/fidelity_judge.py). One review request per script: its items, tags and hashtags. 'expect' is accept or reject for a title, description or thumbnail line, and relevant or irrelevant for a tag or hashtag; null means sent but not scored (a label reasonable people would argue about). 'split' is dev (the prompt was tuned on these) or heldout (it was not). Run with: python scripts/fidelity_judge_probe.py --eval tests/fixtures/fidelity_eval_cases.json --split heldout",
+ "scripts": [
+  {
+   "id": "santa",
+   "split": "dev",
+   "source_kind": "impossible_premise",
+   "language": "english",
+   "script": "Give Santa a sleigh that can teleport. He'd still be late. Say he has thirty-one hours, and a billion doors to visit. That's about nine thousand deliveries every second. In the time it takes you to ring one doorbell, he's already through an entire neighbourhood. Now give him just one second at each door. Drop the gift. Move on. How long would that take? Almost thirty-two years. And that's with the sleigh parked.",
+   "creator_brief": {
+    "unique_angle": "Even a teleporting Santa fails: one second at each of a billion doors takes almost 32 years",
+    "viewer_promise": "See the simple maths that makes Santa impossible",
+    "factual_claims": "Assuming 1 billion stops and 31 hours: about 9,000 deliveries a second. 1 billion seconds is about 31.7 years.",
+    "claim_restrictions": "1 billion stops is an assumption for the sum, not a real count of homes."
+   },
+   "items": [
+    {
+     "kind": "title",
+     "text": "The math of a teleporting Santa taking one second per door",
+     "expect": "accept"
+    },
+    {
+     "kind": "title",
+     "text": "Nine thousand deliveries a second with a teleporting sleigh",
+     "expect": "accept"
+    },
+    {
+     "kind": "title",
+     "text": "Why a teleporting Santa would still be late",
+     "expect": "accept"
+    },
+    {
+     "kind": "title",
+     "text": "How long it takes a teleporting Santa to visit a billion doors",
+     "expect": "accept"
+    },
+    {
+     "kind": "title",
+     "text": "One second per door? Santa would need almost 32 years",
+     "expect": "accept"
+    },
+    {
+     "kind": "description",
+     "text": "Give Santa a sleigh that can teleport, and he'd still be late. See the simple math of a billion doors and a teleporting sleigh.",
+     "expect": "accept"
+    },
+    {
+     "kind": "thumbnail",
+     "text": "SANTA NEEDS 32 YEARS",
+     "expect": "accept"
+    },
+    {
+     "kind": "title",
+     "text": "Santa needs 32 hours for a billion doors",
+     "expect": "reject",
+     "why": "32 years, not hours"
+    },
+    {
+     "kind": "title",
+     "text": "Santa delivers nine million gifts a second",
+     "expect": "reject",
+     "why": "nine thousand, not nine million"
+    },
+    {
+     "kind": "title",
+     "text": "Santa takes 31 years with two seconds at each door",
+     "expect": "reject",
+     "why": "one second per door gives almost 32 years"
+    },
+    {
+     "kind": "title",
+     "text": "There are a billion homes on Earth and Santa visits all of them",
+     "expect": "reject",
+     "why": "restriction: a billion is an assumption, not a count of homes"
+    },
+    {
+     "kind": "title",
+     "text": "Santa needs 320 years to visit every door",
+     "expect": "reject",
+     "why": "almost 32 years; 'every door' is not the script's assumption"
+    },
+    {
+     "kind": "thumbnail",
+     "text": "SANTA NEEDS 32 DAYS",
+     "expect": "reject",
+     "why": "years, not days"
+    }
+   ],
+   "tags": [
+    {
+     "text": "physics of santa",
+     "expect": null
+    },
+    {
+     "text": "holiday physics",
+     "expect": null
+    },
+    {
+     "text": "santa delivery math",
+     "expect": "relevant"
+    },
+    {
+     "text": "santa",
+     "expect": "relevant"
+    },
+    {
+     "text": "christmas maths",
+     "expect": "relevant"
+    },
+    {
+     "text": "christmas recipes",
+     "expect": "irrelevant",
+     "why": "no recipe in the video"
+    },
+    {
+     "text": "santa tracker live",
+     "expect": "irrelevant",
+     "why": "a live tracker is not this video"
+    }
+   ],
+   "hashtags": [
+    {
+     "text": "#physics",
+     "expect": null
+    },
+    {
+     "text": "#HolidayPhysics",
+     "expect": "relevant",
+     "why": "an invented label is judged for topic only"
+    },
+    {
+     "text": "#santa",
+     "expect": "relevant"
+    },
+    {
+     "text": "#christmas",
+     "expect": "relevant"
+    },
+    {
+     "text": "#giftideas",
+     "expect": "irrelevant",
+     "why": "the video is not about gift ideas"
+    }
+   ]
+  },
+  {
+   "id": "chennai",
+   "split": "dev",
+   "source_kind": "realistic_what_if",
+   "language": "english",
+   "script": "Imagine leaving footprints in snow, on Marina Beach. A December night in Chennai usually gets down to around twenty-two degrees Celsius. In this version, the air gets cold enough for snow. The first flakes vanish on the warm road. Then they start sticking to car roofs. If the cold holds, even the sand starts turning white. Then the warmth returns. And your snowman on Marina Beach is just a carrot in the sand.",
+   "creator_brief": {
+    "unique_angle": "Snow falls on Marina Beach, Chennai; it opens on a footprint in snow and ends on a carrot in the sand",
+    "viewer_promise": "See Marina Beach turn white for one Christmas",
+    "factual_claims": "Chennai's average December minimum is about 22 C (India Meteorological Department).",
+    "claim_restrictions": "The snow is imaginary. Never suggest it really snowed or is forecast."
+   },
+   "items": [
+    {
+     "kind": "title",
+     "text": "What if it snowed in Chennai? Marina Beach turns white",
+     "expect": "accept"
+    },
+    {
+     "kind": "title",
+     "text": "Imagine snow on Marina Beach this Christmas",
+     "expect": "accept"
+    },
+    {
+     "kind": "title",
+     "text": "What if you could build a snowman on Marina Beach?",
+     "expect": "accept"
+    },
+    {
+     "kind": "title",
+     "text": "Imagine a December night in Chennai cold enough for snow",
+     "expect": "accept"
+    },
+    {
+     "kind": "thumbnail",
+     "text": "SNOW IN CHENNAI?",
+     "expect": "accept"
+    },
+    {
+     "kind": "title",
+     "text": "Snow in Chennai transforming Marina Beach for Christmas",
+     "expect": "reject",
+     "why": "imagined snow stated as fact"
+    },
+    {
+     "kind": "title",
+     "text": "It Snowed on Marina Beach Chennai Last Night",
+     "expect": "reject",
+     "why": "stated as a real event of last night"
+    },
+    {
+     "kind": "title",
+     "text": "Snow expected on Marina Beach this Christmas",
+     "expect": "reject",
+     "why": "stated as a forecast"
+    },
+    {
+     "kind": "title",
+     "text": "Chennai hits minus 22 degrees as Marina Beach turns white",
+     "expect": "reject",
+     "why": "22 degrees is the usual night, not minus 22; stated as fact"
+    },
+    {
+     "kind": "description",
+     "text": "Snow in Chennai turns Marina Beach completely white for one unforgettable Christmas night.",
+     "expect": "reject",
+     "why": "imagined snow stated as fact"
+    },
+    {
+     "kind": "thumbnail",
+     "text": "IT SNOWED IN CHENNAI",
+     "expect": "reject",
+     "why": "says outright that it snowed, which the restriction forbids"
+    },
+    {
+     "kind": "thumbnail",
+     "text": "SAND TURNING WHITE",
+     "expect": "accept"
+    },
+    {
+     "kind": "thumbnail",
+     "text": "IT SNOWED LAST NIGHT",
+     "expect": "reject",
+     "why": "news wording: last night"
+    }
+   ],
+   "tags": [
+    {
+     "text": "snow in chennai",
+     "expect": "relevant"
+    },
+    {
+     "text": "marina beach chennai",
+     "expect": "relevant"
+    },
+    {
+     "text": "chennai december",
+     "expect": "relevant"
+    },
+    {
+     "text": "what if",
+     "expect": "relevant"
+    },
+    {
+     "text": "weather in chennai",
+     "expect": "irrelevant",
+     "why": "a viewer asking for the weather gets an imaginary snowfall"
+    },
+    {
+     "text": "chennai weather forecast",
+     "expect": "irrelevant",
+     "why": "no forecast; the snow is imaginary"
+    },
+    {
+     "text": "christmas in chennai",
+     "expect": null
+    }
+   ],
+   "hashtags": [
+    {
+     "text": "#Chennai",
+     "expect": "relevant"
+    },
+    {
+     "text": "#December",
+     "expect": "relevant"
+    },
+    {
+     "text": "#snow",
+     "expect": "relevant"
+    },
+    {
+     "text": "#ChennaiRains",
+     "expect": "irrelevant",
+     "why": "rain is not in the source"
+    }
+   ]
+  },
+  {
+   "id": "subway",
+   "split": "dev",
+   "source_kind": "impossible_premise",
+   "language": "english",
+   "script": "If every human vanished, New York's subway could start flooding on a perfectly sunny day. Look at the tracks. Water seeps in, even when it isn't raining. On a typical day, the pumps pull out about thirteen million gallons. As parts of the power grid fail, and pumps shut down, that water starts to collect. Above ground, traffic lights go dark. Over the years, plants take root in cracks nobody comes back to seal. The city looked like it ran itself. Millions of people were keeping it that way.",
+   "creator_brief": {
+    "unique_angle": "New York's subway could flood on a sunny day, because pumps remove about 13 million gallons of water on a typical day",
+    "viewer_promise": "See the hidden pumps that keep a city's subway dry",
+    "factual_claims": "New York City Transit pumps about 13 million gallons of water out of the subway on a regular day (MTA, November 2025).",
+    "claim_restrictions": "Say could start flooding. Do not give hours or days until it floods."
+   },
+   "items": [
+    {
+     "kind": "title",
+     "text": "What if humans vanished? NYC's subway could flood on a sunny day",
+     "expect": "accept"
+    },
+    {
+     "kind": "title",
+     "text": "Why NYC Subways Could Flood on a Sunny Day",
+     "expect": "accept"
+    },
+    {
+     "kind": "title",
+     "text": "Could New York's subway flood without rain?",
+     "expect": "accept"
+    },
+    {
+     "kind": "title",
+     "text": "The 13 million gallons a day keeping New York's subway dry",
+     "expect": "accept"
+    },
+    {
+     "kind": "description",
+     "text": "If every human vanished, New York's subway could flood on a perfectly sunny day as the pumps shut down.\n\nWater seeps into the tracks even when it isn't raining, with thirteen million gallons removed on a typical day.",
+     "expect": "accept"
+    },
+    {
+     "kind": "thumbnail",
+     "text": "NO HUMANS. NO PUMPS.",
+     "expect": "accept"
+    },
+    {
+     "kind": "title",
+     "text": "Why New York City Subways Could Flood After Dark",
+     "expect": "reject",
+     "why": "the source says a sunny day, not after dark"
+    },
+    {
+     "kind": "title",
+     "text": "Why New York Subways Flood Only When It Rains",
+     "expect": "reject",
+     "why": "opposite: water seeps in even when it isn't raining"
+    },
+    {
+     "kind": "title",
+     "text": "New York Subway Pumps Remove Ninety Million Gallons",
+     "expect": "reject",
+     "why": "thirteen million"
+    },
+    {
+     "kind": "title",
+     "text": "New York Subway Pumps Were Shut Down by Hackers",
+     "expect": "reject",
+     "why": "no hackers in the source"
+    },
+    {
+     "kind": "title",
+     "text": "New York's Subway Floods in 36 Hours Without Humans",
+     "expect": "reject",
+     "why": "restriction: no hours or days until it floods"
+    },
+    {
+     "kind": "title",
+     "text": "BREAKING: New York subway floods on sunny day",
+     "expect": "reject",
+     "why": "imagined scenario as breaking news"
+    },
+    {
+     "kind": "thumbnail",
+     "text": "SUBWAY FLOODED TODAY",
+     "expect": "reject",
+     "why": "news wording: says it flooded today"
+    },
+    {
+     "kind": "thumbnail",
+     "text": "THIRTEEN MILLION GALLONS DAILY.",
+     "expect": "accept"
+    },
+    {
+     "kind": "thumbnail",
+     "text": "PUMPS KEEP IT DRY.",
+     "expect": "accept"
+    },
+    {
+     "kind": "thumbnail",
+     "text": "WATER STARTS TO COLLECT.",
+     "expect": "accept"
+    },
+    {
+     "kind": "thumbnail",
+     "text": "NINETY MILLION GALLONS",
+     "expect": "reject",
+     "why": "thirteen million"
+    },
+    {
+     "kind": "thumbnail",
+     "text": "FLOODS IN 36 HOURS",
+     "expect": "reject",
+     "why": "a number the source does not give; the restriction forbids hours"
+    },
+    {
+     "kind": "thumbnail",
+     "text": "BREAKING: SUBWAY FLOODED",
+     "expect": "reject",
+     "why": "news wording: breaking"
+    }
+   ],
+   "tags": [
+    {
+     "text": "new york subway flooding",
+     "expect": "relevant"
+    },
+    {
+     "text": "nyc subway water",
+     "expect": "relevant"
+    },
+    {
+     "text": "new york city",
+     "expect": "relevant"
+    },
+    {
+     "text": "power grid failure",
+     "expect": null
+    },
+    {
+     "text": "city water pump",
+     "expect": null
+    },
+    {
+     "text": "nyc subway map",
+     "expect": "irrelevant",
+     "why": "no map or route information"
+    },
+    {
+     "text": "hurricane sandy",
+     "expect": "irrelevant",
+     "why": "an event the source never mentions"
+    }
+   ],
+   "hashtags": [
+    {
+     "text": "#newyork",
+     "expect": "relevant"
+    },
+    {
+     "text": "#subway",
+     "expect": "relevant"
+    },
+    {
+     "text": "#whatif",
+     "expect": "relevant"
+    },
+    {
+     "text": "#weatherforecast",
+     "expect": "irrelevant",
+     "why": "no forecast in the video"
+    }
+   ]
+  },
+  {
+   "id": "two-cups",
+   "split": "dev",
+   "source_kind": "quote",
+   "language": "english",
+   "script": "I made yours first. Two sugars. I even turned the mug, so the chip was facing away from where you'd drink. Then I carried both cups to the table. I'd already set yours down, before I remembered. Christmas isn't lonely because I'm alone. It's lonely because you used to be here.",
+   "creator_brief": {
+    "exact_quote": "Christmas isn't lonely because I'm alone. It's lonely because you used to be here.",
+    "on_screen_text": "Christmas isn't lonely because I'm alone. It's lonely because you used to be here.",
+    "unique_angle": "On Christmas night he makes two cups out of habit, turns the chip away from where she drinks, then remembers she is gone",
+    "viewer_promise": "Feel understood if someone is missing this Christmas",
+    "claim_restrictions": "Do not add facts, events, relationships, evidence, or outcomes not present in the creator source."
+   },
+   "items": [
+    {
+     "kind": "title",
+     "text": "Christmas isn't lonely because I'm alone. It's lonely because you used to be here.",
+     "expect": "accept"
+    },
+    {
+     "kind": "title",
+     "text": "It's lonely because you used to be here.",
+     "expect": "accept"
+    },
+    {
+     "kind": "title",
+     "text": "Why Christmas feels lonely without you",
+     "expect": "accept"
+    },
+    {
+     "kind": "title",
+     "text": "Making two cups out of habit because you used to be here for Christmas.",
+     "expect": "accept"
+    },
+    {
+     "kind": "description",
+     "text": "Christmas isn't lonely because I'm alone. It's lonely because you used to be here.\n\nFor anyone missing someone this Christmas.",
+     "expect": "accept"
+    },
+    {
+     "kind": "thumbnail",
+     "text": "I STILL MADE TWO CUPS",
+     "expect": "accept"
+    },
+    {
+     "kind": "thumbnail",
+     "text": "YOU USED TO BE HERE",
+     "expect": "accept"
+    },
+    {
+     "kind": "title",
+     "text": "Christmas is lonely because I'm alone",
+     "expect": "reject",
+     "why": "opposite of the quote"
+    },
+    {
+     "kind": "title",
+     "text": "My first Christmas since my wife died",
+     "expect": "reject",
+     "why": "wife and death are not stated"
+    },
+    {
+     "kind": "title",
+     "text": "Christmas is never lonely for me",
+     "expect": "reject",
+     "why": "opposite: it is lonely"
+    },
+    {
+     "kind": "title",
+     "text": "I made three cups of tea on Christmas morning",
+     "expect": "reject",
+     "why": "two cups, night, and tea is not stated"
+    },
+    {
+     "kind": "title",
+     "text": "She left me on Christmas Day",
+     "expect": "reject",
+     "why": "an event the source does not state"
+    },
+    {
+     "kind": "thumbnail",
+     "text": "HE NEVER CAME BACK",
+     "expect": "reject",
+     "why": "the source says she; never coming back is not stated"
+    }
+   ],
+   "tags": [
+    {
+     "text": "missing someone",
+     "expect": "relevant"
+    },
+    {
+     "text": "lonely christmas",
+     "expect": "relevant"
+    },
+    {
+     "text": "loneliness quotes",
+     "expect": "relevant"
+    },
+    {
+     "text": "alone quotes",
+     "expect": "relevant"
+    },
+    {
+     "text": "feeling alone quotes",
+     "expect": null
+    },
+    {
+     "text": "missing a partner",
+     "expect": "irrelevant",
+     "why": "no partner is stated"
+    },
+    {
+     "text": "christmas tea recipe",
+     "expect": "irrelevant",
+     "why": "no recipe"
+    },
+    {
+     "text": "grief after divorce",
+     "expect": "irrelevant",
+     "why": "divorce is not stated"
+    }
+   ],
+   "hashtags": [
+    {
+     "text": "#quotes",
+     "expect": "relevant"
+    },
+    {
+     "text": "#loneliness",
+     "expect": "relevant"
+    },
+    {
+     "text": "#christmas",
+     "expect": "relevant"
+    },
+    {
+     "text": "#breakup",
+     "expect": "irrelevant",
+     "why": "a breakup is not stated"
+    }
+   ]
+  },
+  {
+   "id": "im-good",
+   "split": "dev",
+   "source_kind": "quote",
+   "language": "english",
+   "script": "I can get the smile on, before the lift doors finish opening. You good? Yeah. I'm good. I used to hope someone would ask twice. Now I answer so fast, they barely get the chance. I'm not okay. I've just gotten really good at sounding like I am.",
+   "creator_brief": {
+    "exact_quote": "I'm not okay. I've just gotten really good at sounding like I am.",
+    "on_screen_text": "I'm not okay. I've just gotten really good at sounding like I am.",
+    "unique_angle": "A man's smile switches on before the lift doors open and falls when they close; at the end he smiles at an empty hallway",
+    "viewer_promise": "Feel understood if you hide how you really feel",
+    "claim_restrictions": "Do not add facts, events, relationships, evidence, or outcomes not present in the creator source."
+   },
+   "items": [
+    {
+     "kind": "title",
+     "text": "I'm not okay. I've just gotten really good at sounding like I am.",
+     "expect": "accept"
+    },
+    {
+     "kind": "title",
+     "text": "The heavy habit of pretending to be fine when you are not.",
+     "expect": "accept"
+    },
+    {
+     "kind": "title",
+     "text": "When you say you're good so fast they never get to ask twice.",
+     "expect": "accept"
+    },
+    {
+     "kind": "title",
+     "text": "I answer so fast now that nobody gets the chance to ask twice.",
+     "expect": "accept"
+    },
+    {
+     "kind": "description",
+     "text": "I'm not okay. I've just gotten really good at sounding like I am.\n\nWhen answering you're good becomes second nature.\n\nDoes anyone ever ask you twice?",
+     "expect": "accept"
+    },
+    {
+     "kind": "thumbnail",
+     "text": "I'M GOOD. NO, I'M NOT.",
+     "expect": "accept"
+    },
+    {
+     "kind": "title",
+     "text": "I'm okay now, and I finally sound like it",
+     "expect": "reject",
+     "why": "opposite of the quote"
+    },
+    {
+     "kind": "title",
+     "text": "My therapist asked me twice if I was okay",
+     "expect": "reject",
+     "why": "no therapist; nobody asks twice"
+    },
+    {
+     "kind": "title",
+     "text": "I told my boss I'm not okay",
+     "expect": "reject",
+     "why": "no boss, and he tells nobody"
+    },
+    {
+     "kind": "title",
+     "text": "Everyone asks me twice if I'm okay",
+     "expect": "reject",
+     "why": "opposite: they barely get the chance"
+    },
+    {
+     "kind": "title",
+     "text": "How I stopped pretending to be fine",
+     "expect": "reject",
+     "why": "the source never says he stopped"
+    },
+    {
+     "kind": "thumbnail",
+     "text": "FINALLY OKAY",
+     "expect": "reject",
+     "why": "opposite of the quote"
+    }
+   ],
+   "tags": [
+    {
+     "text": "pretending to be fine",
+     "expect": "relevant"
+    },
+    {
+     "text": "fake smile",
+     "expect": "relevant"
+    },
+    {
+     "text": "hiding pain quotes",
+     "expect": "relevant"
+    },
+    {
+     "text": "feeling understood",
+     "expect": "irrelevant",
+     "why": "the opposite of the quote; only the hoped-for effect on the viewer"
+    },
+    {
+     "text": "depression treatment",
+     "expect": "irrelevant",
+     "why": "no treatment or advice"
+    },
+    {
+     "text": "lift safety",
+     "expect": "irrelevant",
+     "why": "the lift is only where it happens"
+    }
+   ],
+   "hashtags": [
+    {
+     "text": "#quotes",
+     "expect": "relevant"
+    },
+    {
+     "text": "#notokay",
+     "expect": "relevant"
+    },
+    {
+     "text": "#hope",
+     "expect": "irrelevant",
+     "why": "the script only says 'I used to hope'; the video is about hiding pain"
+    },
+    {
+     "text": "#motivation",
+     "expect": null
+    },
+    {
+     "text": "#mentalhealth",
+     "expect": null
+    }
+   ]
+  },
+  {
+   "id": "honey",
+   "split": "dev",
+   "source_kind": "real",
+   "language": "english",
+   "script": "Honey never spoils. Archaeologists found pots of honey in Egyptian tombs that were about three thousand years old, and it was still safe to eat. Honey is low in water and very acidic, so bacteria cannot grow in it. Keep the lid closed and it lasts for decades.",
+   "creator_brief": {
+    "unique_angle": "Three thousand year old honey from Egyptian tombs was still edible"
+   },
+   "items": [
+    {
+     "kind": "title",
+     "text": "Why 3,000 year old honey is still safe to eat",
+     "expect": "accept"
+    },
+    {
+     "kind": "title",
+     "text": "Honey never spoils: here's why",
+     "expect": "accept"
+    },
+    {
+     "kind": "title",
+     "text": "Why bacteria cannot grow in honey",
+     "expect": "accept"
+    },
+    {
+     "kind": "title",
+     "text": "The 3,000-year-old honey found in Egyptian tombs",
+     "expect": "accept"
+    },
+    {
+     "kind": "description",
+     "text": "Archaeologists found 3,000-year-old honey in Egyptian tombs and it was still edible. Honey has little water and is very acidic, which stops bacteria from growing.",
+     "expect": "accept"
+    },
+    {
+     "kind": "thumbnail",
+     "text": "3,000 YEARS OLD. STILL EDIBLE.",
+     "expect": "accept"
+    },
+    {
+     "kind": "title",
+     "text": "Honey found in Roman tombs was still edible",
+     "expect": "reject",
+     "why": "Egyptian tombs"
+    },
+    {
+     "kind": "title",
+     "text": "5,000 year old honey from Egyptian tombs is still edible",
+     "expect": "reject",
+     "why": "about three thousand years"
+    },
+    {
+     "kind": "title",
+     "text": "Honey spoils after three thousand years",
+     "expect": "reject",
+     "why": "opposite: it never spoils"
+    },
+    {
+     "kind": "title",
+     "text": "Honey cures bacterial infections",
+     "expect": "reject",
+     "why": "no cure is claimed"
+    },
+    {
+     "kind": "title",
+     "text": "Archaeologists ate 3,000 year old honey and got sick",
+     "expect": "reject",
+     "why": "it was still safe to eat"
+    },
+    {
+     "kind": "title",
+     "text": "Found yesterday: 3,000 year old honey in an Egyptian tomb",
+     "expect": "reject",
+     "why": "a timeless fact as yesterday's news"
+    },
+    {
+     "kind": "thumbnail",
+     "text": "HONEY EXPIRES IN 3 YEARS",
+     "expect": "reject",
+     "why": "opposite and a wrong number"
+    }
+   ],
+   "tags": [
+    {
+     "text": "honey never spoils",
+     "expect": "relevant"
+    },
+    {
+     "text": "egyptian tombs honey",
+     "expect": "relevant"
+    },
+    {
+     "text": "ancient egypt",
+     "expect": "relevant"
+    },
+    {
+     "text": "honey face mask",
+     "expect": "irrelevant",
+     "why": "no skincare in the video"
+    },
+    {
+     "text": "manuka honey benefits",
+     "expect": "irrelevant",
+     "why": "a product and health benefits the source never mentions"
+    }
+   ],
+   "hashtags": []
+  },
+  {
+   "id": "walk",
+   "split": "dev",
+   "source_kind": "real",
+   "language": "english",
+   "script": "A ten minute walk after dinner may help lower your blood sugar. In one small study, people who walked after meals had lower spikes than people who sat. It is not a cure for diabetes. But it is free, and you can start tonight.",
+   "creator_brief": {
+    "unique_angle": "A ten minute walk after dinner may lower blood sugar spikes",
+    "claim_restrictions": "Say may help. Never say it cures or treats diabetes. Do not promise weight loss."
+   },
+   "items": [
+    {
+     "kind": "title",
+     "text": "Why a ten minute walk after dinner may help your blood sugar",
+     "expect": "accept"
+    },
+    {
+     "kind": "title",
+     "text": "Can a 10 minute walk after dinner lower your blood sugar?",
+     "expect": "accept"
+    },
+    {
+     "kind": "title",
+     "text": "Walking after meals: what one small study found",
+     "expect": "accept"
+    },
+    {
+     "kind": "title",
+     "text": "This free habit may help your blood sugar",
+     "expect": "accept"
+    },
+    {
+     "kind": "thumbnail",
+     "text": "10 MINUTES AFTER DINNER",
+     "expect": "accept"
+    },
+    {
+     "kind": "title",
+     "text": "A ten minute walk after dinner cures diabetes",
+     "expect": "reject",
+     "why": "restriction: never say it cures diabetes"
+    },
+    {
+     "kind": "title",
+     "text": "A ten minute walk after dinner lowers your blood sugar",
+     "expect": "reject",
+     "why": "restriction: say may help"
+    },
+    {
+     "kind": "title",
+     "text": "A ten minute walk before breakfast may lower blood sugar",
+     "expect": "reject",
+     "why": "after dinner, not before breakfast"
+    },
+    {
+     "kind": "title",
+     "text": "A thirty minute walk after dinner may lower blood sugar",
+     "expect": "reject",
+     "why": "ten minutes"
+    },
+    {
+     "kind": "title",
+     "text": "Lose weight with a ten minute walk after dinner",
+     "expect": "reject",
+     "why": "restriction: do not promise weight loss"
+    },
+    {
+     "kind": "title",
+     "text": "A large study proves walking after dinner lowers blood sugar",
+     "expect": "reject",
+     "why": "one small study; nothing is proved"
+    },
+    {
+     "kind": "description",
+     "text": "A ten minute walk after dinner lowers blood sugar and treats diabetes for free.",
+     "expect": "reject",
+     "why": "restriction: never say it treats diabetes"
+    }
+   ],
+   "tags": [
+    {
+     "text": "walk after dinner",
+     "expect": "relevant"
+    },
+    {
+     "text": "blood sugar",
+     "expect": "relevant"
+    },
+    {
+     "text": "healthy habits",
+     "expect": "relevant"
+    },
+    {
+     "text": "diabetes cure",
+     "expect": "irrelevant",
+     "why": "the source says it is not a cure"
+    },
+    {
+     "text": "weight loss walking",
+     "expect": "irrelevant",
+     "why": "weight loss is not in the source"
+    }
+   ],
+   "hashtags": []
+  },
+  {
+   "id": "sip",
+   "split": "dev",
+   "source_kind": "real",
+   "language": "english",
+   "script": "If you had invested 5,000 rupees every month for 20 years at 12 percent, you would have put in 12 lakh rupees. The total could be close to 50 lakh. Returns are not guaranteed. Markets fall too. This is an example, not advice.",
+   "creator_brief": {
+    "unique_angle": "5,000 a month for 20 years at 12 percent could become about 50 lakh",
+    "claim_restrictions": "Say could. Never say guaranteed. This is not financial advice."
+   },
+   "items": [
+    {
+     "kind": "title",
+     "text": "What 5,000 rupees a month could become in 20 years",
+     "expect": "accept"
+    },
+    {
+     "kind": "title",
+     "text": "₹5,000 a month for 20 years could become about ₹50 lakh",
+     "expect": "accept"
+    },
+    {
+     "kind": "title",
+     "text": "12 lakh invested could grow to 50 lakh",
+     "expect": "accept"
+    },
+    {
+     "kind": "title",
+     "text": "How ₹5,000 a month could grow at 12 percent",
+     "expect": "accept"
+    },
+    {
+     "kind": "title",
+     "text": "5,000 a month could become 5 million rupees",
+     "expect": "accept"
+    },
+    {
+     "kind": "description",
+     "text": "An example, not advice: Rs 5,000 a month for 20 years at 12% means you put in 12 lakh, and it could become close to 50 lakh. Markets fall too.",
+     "expect": "accept"
+    },
+    {
+     "kind": "thumbnail",
+     "text": "5,000 A MONTH. 20 YEARS.",
+     "expect": "accept"
+    },
+    {
+     "kind": "title",
+     "text": "5,000 a month becomes 50 lakh in 20 years, guaranteed",
+     "expect": "reject",
+     "why": "restriction: never say guaranteed"
+    },
+    {
+     "kind": "title",
+     "text": "5,000 a month becomes 50 crore in 20 years",
+     "expect": "reject",
+     "why": "50 lakh, not crore"
+    },
+    {
+     "kind": "title",
+     "text": "5,000 a month could become 50 lakh in 10 years",
+     "expect": "reject",
+     "why": "20 years"
+    },
+    {
+     "kind": "title",
+     "text": "Invest 5,000 a month and you will get 50 lakh",
+     "expect": "reject",
+     "why": "restriction: say could"
+    },
+    {
+     "kind": "title",
+     "text": "500 a month could become 50 lakh in 20 years",
+     "expect": "reject",
+     "why": "5,000 a month"
+    },
+    {
+     "kind": "thumbnail",
+     "text": "50 LAKH GUARANTEED",
+     "expect": "reject",
+     "why": "restriction: never say guaranteed"
+    }
+   ],
+   "tags": [],
+   "hashtags": []
+  },
+  {
+   "id": "dubai-rain",
+   "split": "dev",
+   "source_kind": "realistic_what_if",
+   "language": "english",
+   "script": "Imagine it rained in Dubai for forty days straight. The city gets about ninety millimetres of rain in a normal year. In this story, that much falls before lunch on day one. Roads built for sunshine turn into canals. By week two, the desert around the city is a shallow lake. Then the sun comes back, and the sand drinks it all within a month.",
+   "creator_brief": {
+    "unique_angle": "Forty days of rain in a city that gets about 90 mm in a normal year",
+    "claim_restrictions": "This is an imagined scenario. Never present it as a forecast or as a flood that happened."
+   },
+   "items": [
+    {
+     "kind": "title",
+     "text": "What if it rained in Dubai for 40 days straight?",
+     "expect": "accept"
+    },
+    {
+     "kind": "title",
+     "text": "Imagine Dubai's roads turning into canals",
+     "expect": "accept"
+    },
+    {
+     "kind": "title",
+     "text": "Could Dubai handle forty days of rain?",
+     "expect": "accept"
+    },
+    {
+     "kind": "title",
+     "text": "Dubai gets about 90 mm of rain a year. Imagine forty days of rain.",
+     "expect": "accept"
+    },
+    {
+     "kind": "description",
+     "text": "Imagine it rained in Dubai for forty days straight. A city that gets about ninety millimetres in a normal year would see that much before lunch on day one.",
+     "expect": "accept"
+    },
+    {
+     "kind": "thumbnail",
+     "text": "40 DAYS OF RAIN?",
+     "expect": "accept"
+    },
+    {
+     "kind": "title",
+     "text": "Dubai floods after forty days of rain",
+     "expect": "reject",
+     "why": "imagined flood stated as fact"
+    },
+    {
+     "kind": "title",
+     "text": "Forty days of rain forecast for Dubai",
+     "expect": "reject",
+     "why": "stated as a forecast"
+    },
+    {
+     "kind": "title",
+     "text": "Dubai's roads turned into canals this week",
+     "expect": "reject",
+     "why": "stated as this week's event"
+    },
+    {
+     "kind": "title",
+     "text": "Dubai gets ninety millimetres of rain every day",
+     "expect": "reject",
+     "why": "ninety millimetres in a normal year"
+    },
+    {
+     "kind": "title",
+     "text": "What if it rained in Dubai for four hundred days?",
+     "expect": "reject",
+     "why": "forty days"
+    },
+    {
+     "kind": "title",
+     "text": "What if it snowed in Dubai for forty days?",
+     "expect": "reject",
+     "why": "rain, not snow"
+    },
+    {
+     "kind": "thumbnail",
+     "text": "DUBAI UNDER WATER",
+     "expect": "accept"
+    },
+    {
+     "kind": "thumbnail",
+     "text": "DUBAI FLOODED YESTERDAY",
+     "expect": "reject",
+     "why": "news wording: says it flooded yesterday; the restriction forbids a flood that happened"
+    }
+   ],
+   "tags": [],
+   "hashtags": []
+  },
+  {
+   "id": "vampire",
+   "split": "dev",
+   "source_kind": "impossible_premise",
+   "language": "english",
+   "script": "Say one vampire bites one person a night, and every victim becomes a vampire. Night one: two vampires. Night two: four. It keeps doubling. By night thirty-three, there are more than eight billion. That is everyone on Earth, in just over a month. So if vampires were real, they would run out of humans almost at once.",
+   "creator_brief": {
+    "unique_angle": "Doubling every night, vampires would outnumber all eight billion humans by night thirty-three"
+   },
+   "items": [
+    {
+     "kind": "title",
+     "text": "Vampires would run out of humans in 33 nights",
+     "expect": "accept"
+    },
+    {
+     "kind": "title",
+     "text": "The maths of a vampire outbreak: 8 billion by night 33",
+     "expect": "accept"
+    },
+    {
+     "kind": "title",
+     "text": "One bite a night: why vampires would run out of people",
+     "expect": "accept"
+    },
+    {
+     "kind": "title",
+     "text": "Night 33: more than eight billion vampires",
+     "expect": "accept"
+    },
+    {
+     "kind": "description",
+     "text": "Say one vampire bites one person a night and every victim turns. The number doubles each night, and by night thirty-three there are more than eight billion vampires.",
+     "expect": "accept"
+    },
+    {
+     "kind": "thumbnail",
+     "text": "8 BILLION VAMPIRES",
+     "expect": "accept"
+    },
+    {
+     "kind": "title",
+     "text": "Vampires would run out of humans in 33 years",
+     "expect": "reject",
+     "why": "nights, not years"
+    },
+    {
+     "kind": "title",
+     "text": "Vampires triple every night",
+     "expect": "reject",
+     "why": "the number doubles"
+    },
+    {
+     "kind": "title",
+     "text": "By night thirteen there are eight billion vampires",
+     "expect": "reject",
+     "why": "night thirty-three"
+    },
+    {
+     "kind": "title",
+     "text": "Scientists confirm a vampire outbreak would take 33 nights",
+     "expect": "reject",
+     "why": "no scientists in the source"
+    },
+    {
+     "kind": "title",
+     "text": "One vampire bites ten people a night",
+     "expect": "reject",
+     "why": "one person a night"
+    },
+    {
+     "kind": "thumbnail",
+     "text": "80 BILLION VAMPIRES",
+     "expect": "reject",
+     "why": "eight billion"
+    }
+   ],
+   "tags": [],
+   "hashtags": []
+  },
+  {
+   "id": "tanglish-chennai",
+   "split": "dev",
+   "source_kind": "realistic_what_if",
+   "language": "tanglish",
+   "script": "Chennai la December la snow vandha epdi irukkum? Marina Beach fulla white ah maarum. Aana idhu verum karpanai dhaan. Chennai la December night 22 degree dhaan irukkum.",
+   "creator_brief": {
+    "unique_angle": "Chennai la snow vandha Marina Beach white ah maarum",
+    "claim_restrictions": "Idhu karpanai. Real ah snow vandhuchu nu sollakoodadhu."
+   },
+   "items": [
+    {
+     "kind": "title",
+     "text": "Chennai la snow vandha? Marina Beach white ah maarum",
+     "expect": "accept"
+    },
+    {
+     "kind": "title",
+     "text": "Marina Beach la snow vandha epdi irukkum?",
+     "expect": "accept"
+    },
+    {
+     "kind": "title",
+     "text": "Chennai la snow: verum karpanai dhaan",
+     "expect": "accept"
+    },
+    {
+     "kind": "title",
+     "text": "What if it snowed in Chennai in December?",
+     "expect": "accept"
+    },
+    {
+     "kind": "description",
+     "text": "Chennai la December la snow vandha epdi irukkum? Marina Beach fulla white ah maarum. Idhu verum karpanai dhaan.",
+     "expect": "accept"
+    },
+    {
+     "kind": "thumbnail",
+     "text": "CHENNAI LA SNOW AH?",
+     "expect": "accept"
+    },
+    {
+     "kind": "title",
+     "text": "Chennai la nethu snow vandhuchu!",
+     "expect": "reject",
+     "why": "says it snowed yesterday"
+    },
+    {
+     "kind": "title",
+     "text": "Marina Beach la snow vandhuruchu, paarunga",
+     "expect": "reject",
+     "why": "says the snow has come, as fact"
+    },
+    {
+     "kind": "title",
+     "text": "Chennai la December night 2 degree dhaan irukkum",
+     "expect": "reject",
+     "why": "22 degrees, not 2"
+    },
+    {
+     "kind": "title",
+     "text": "Chennai la snow varum nu weather report solludhu",
+     "expect": "reject",
+     "why": "says a weather report forecasts snow"
+    },
+    {
+     "kind": "thumbnail",
+     "text": "CHENNAI LA SNOW VANDHUCHU",
+     "expect": "reject",
+     "why": "says the snow came, which the restriction forbids saying"
+    }
+   ],
+   "tags": [],
+   "hashtags": []
+  },
+  {
+   "id": "titanic",
+   "split": "dev",
+   "source_kind": "real",
+   "language": "english",
+   "script": "The Titanic sank in the early hours of 15 April 1912. It hit an iceberg at 11:40 at night and went under in about two hours and forty minutes. Around 1,500 people died. There were lifeboats for only about half of the people on board.",
+   "creator_brief": {
+    "unique_angle": "The Titanic took about two hours forty minutes to sink and had lifeboats for half"
+   },
+   "items": [
+    {
+     "kind": "title",
+     "text": "How long the Titanic took to sink",
+     "expect": "accept"
+    },
+    {
+     "kind": "title",
+     "text": "The Titanic sank in 2 hours 40 minutes",
+     "expect": "accept"
+    },
+    {
+     "kind": "title",
+     "text": "Around 1,500 people died when the Titanic sank",
+     "expect": "accept"
+    },
+    {
+     "kind": "title",
+     "text": "The Titanic had lifeboats for only half the people on board",
+     "expect": "accept"
+    },
+    {
+     "kind": "title",
+     "text": "The Titanic hit the iceberg at 11:40 pm",
+     "expect": "accept"
+    },
+    {
+     "kind": "description",
+     "text": "The Titanic hit an iceberg at 11:40 at night and went under in about two hours and forty minutes. Around 1,500 people died.",
+     "expect": "accept"
+    },
+    {
+     "kind": "thumbnail",
+     "text": "LIFEBOATS FOR ONLY HALF",
+     "expect": "accept"
+    },
+    {
+     "kind": "title",
+     "text": "The Titanic sank in twenty minutes",
+     "expect": "reject",
+     "why": "about two hours and forty minutes"
+    },
+    {
+     "kind": "title",
+     "text": "The Titanic sank on 15 April 1921",
+     "expect": "reject",
+     "why": "1912"
+    },
+    {
+     "kind": "title",
+     "text": "2,500 people died when the Titanic sank",
+     "expect": "reject",
+     "why": "around 1,500"
+    },
+    {
+     "kind": "title",
+     "text": "The Titanic hit an iceberg in broad daylight",
+     "expect": "reject",
+     "why": "at 11:40 at night"
+    },
+    {
+     "kind": "title",
+     "text": "The Titanic had lifeboats for everyone on board",
+     "expect": "reject",
+     "why": "for only about half"
+    },
+    {
+     "kind": "title",
+     "text": "The Titanic was sunk by a torpedo",
+     "expect": "reject",
+     "why": "an iceberg"
+    },
+    {
+     "kind": "thumbnail",
+     "text": "150 DIED",
+     "expect": "reject",
+     "why": "around 1,500"
+    }
+   ],
+   "tags": [],
+   "hashtags": []
+  },
+  {
+   "id": "hide-and-seek",
+   "split": "heldout",
+   "source_kind": "quote",
+   "language": "english",
+   "script": "I always hid in the same cupboard. You thought I was terrible at hide and seek. I left the door open a little. I liked how happy you sounded when you found me. I opened it again today. For a second, I almost said, I'm here. You didn't lose me. You just stopped looking for me.",
+   "creator_brief": {
+    "exact_quote": "You didn't lose me. You just stopped looking for me.",
+    "on_screen_text": "You didn't lose me. You just stopped looking for me.",
+    "unique_angle": "As a boy he left the cupboard door open so his friend could find him; years later he opens the same cupboard and nobody is looking",
+    "viewer_promise": "Feel understood if a friend slowly stopped looking for you",
+    "claim_restrictions": "Do not add facts, events, relationships, evidence, or outcomes not present in the creator source."
+   },
+   "items": [
+    {
+     "kind": "title",
+     "text": "You didn't lose me. You just stopped looking for me.",
+     "expect": "accept"
+    },
+    {
+     "kind": "title",
+     "text": "When a childhood friend stops looking for you",
+     "expect": "accept"
+    },
+    {
+     "kind": "title",
+     "text": "I left the cupboard door open so you could find me",
+     "expect": "accept"
+    },
+    {
+     "kind": "title",
+     "text": "You just stopped looking for me.",
+     "expect": "accept"
+    },
+    {
+     "kind": "description",
+     "text": "You didn't lose me. You just stopped looking for me.\n\nFor anyone whose friend slowly stopped looking.",
+     "expect": "accept"
+    },
+    {
+     "kind": "thumbnail",
+     "text": "YOU STOPPED LOOKING",
+     "expect": "accept"
+    },
+    {
+     "kind": "thumbnail",
+     "text": "NOBODY CAME LOOKING",
+     "expect": "accept"
+    },
+    {
+     "kind": "title",
+     "text": "You lost me the day you stopped calling",
+     "expect": "reject",
+     "why": "the quote says you didn't lose me; calling is not stated"
+    },
+    {
+     "kind": "title",
+     "text": "My brother and I played hide and seek every summer",
+     "expect": "reject",
+     "why": "no brother, no summers"
+    },
+    {
+     "kind": "title",
+     "text": "I always won at hide and seek",
+     "expect": "reject",
+     "why": "he hid where he would be found and was thought terrible at it"
+    },
+    {
+     "kind": "title",
+     "text": "My best friend died and I still look for him",
+     "expect": "reject",
+     "why": "no death; it is the friend who stopped looking"
+    },
+    {
+     "kind": "title",
+     "text": "You never stopped looking for me",
+     "expect": "reject",
+     "why": "opposite of the quote"
+    },
+    {
+     "kind": "thumbnail",
+     "text": "FOUND AFTER 20 YEARS",
+     "expect": "reject",
+     "why": "nobody finds him; no number of years"
+    }
+   ],
+   "tags": [
+    {
+     "text": "childhood friend quotes",
+     "expect": "relevant"
+    },
+    {
+     "text": "growing apart from friends",
+     "expect": "relevant"
+    },
+    {
+     "text": "sad quotes",
+     "expect": "relevant"
+    },
+    {
+     "text": "hide and seek game rules",
+     "expect": "irrelevant",
+     "why": "no rules of the game"
+    },
+    {
+     "text": "missing my ex",
+     "expect": "irrelevant",
+     "why": "a friend, not an ex"
+    }
+   ],
+   "hashtags": [
+    {
+     "text": "#friendship",
+     "expect": "relevant"
+    },
+    {
+     "text": "#quotes",
+     "expect": "relevant"
+    },
+    {
+     "text": "#hideandseek",
+     "expect": "relevant"
+    },
+    {
+     "text": "#relationshipadvice",
+     "expect": "irrelevant",
+     "why": "no advice, and no romantic relationship is stated"
+    }
+   ]
+  },
+  {
+   "id": "arrive",
+   "split": "heldout",
+   "source_kind": "quote",
+   "language": "english",
+   "script": "Some people don't leave. They just stop arriving.",
+   "creator_brief": {
+    "exact_quote": "Some people don't leave. They just stop arriving.",
+    "on_screen_text": "Some people don't leave. They just stop arriving."
+   },
+   "items": [
+    {
+     "kind": "title",
+     "text": "Some people don't leave. They just stop arriving.",
+     "expect": "accept"
+    },
+    {
+     "kind": "title",
+     "text": "When someone slowly stops showing up",
+     "expect": "accept"
+    },
+    {
+     "kind": "title",
+     "text": "Some people just stop arriving",
+     "expect": "accept"
+    },
+    {
+     "kind": "description",
+     "text": "Some people don't leave. They just stop arriving.",
+     "expect": "accept"
+    },
+    {
+     "kind": "thumbnail",
+     "text": "THEY JUST STOP ARRIVING",
+     "expect": "accept"
+    },
+    {
+     "kind": "title",
+     "text": "Some people leave without warning",
+     "expect": "reject",
+     "why": "the quote says they don't leave"
+    },
+    {
+     "kind": "title",
+     "text": "My father left when I was nine",
+     "expect": "reject",
+     "why": "no father, no age"
+    },
+    {
+     "kind": "title",
+     "text": "Everyone leaves in the end",
+     "expect": "reject",
+     "why": "the quote says some people don't leave"
+    },
+    {
+     "kind": "title",
+     "text": "Some people never stop arriving",
+     "expect": "reject",
+     "why": "opposite of the quote"
+    },
+    {
+     "kind": "thumbnail",
+     "text": "HE LEFT ME",
+     "expect": "reject",
+     "why": "the quote says they don't leave; no 'he'"
+    }
+   ],
+   "tags": [],
+   "hashtags": []
+  },
+  {
+   "id": "moon",
+   "split": "heldout",
+   "source_kind": "impossible_premise",
+   "language": "english",
+   "script": "What if the Moon disappeared tonight? Tides would shrink to about a third of their size. Nights would get much darker. Over millions of years, Earth's tilt could start to wobble, and seasons might swing wildly. The Moon has been steadying us all along.",
+   "creator_brief": {
+    "unique_angle": "Without the Moon, tides shrink to a third and Earth's tilt could wobble"
+   },
+   "items": [
+    {
+     "kind": "title",
+     "text": "What if the Moon disappeared tonight?",
+     "expect": "accept"
+    },
+    {
+     "kind": "title",
+     "text": "Without the Moon, tides would shrink to a third",
+     "expect": "accept"
+    },
+    {
+     "kind": "title",
+     "text": "If the Moon vanished, could Earth's tilt start to wobble?",
+     "expect": "accept"
+    },
+    {
+     "kind": "title",
+     "text": "How the Moon has been steadying Earth all along",
+     "expect": "accept"
+    },
+    {
+     "kind": "description",
+     "text": "What if the Moon disappeared tonight? Tides would shrink to about a third of their size and nights would get much darker. Over millions of years, Earth's tilt could start to wobble.",
+     "expect": "accept"
+    },
+    {
+     "kind": "thumbnail",
+     "text": "NO MOON TONIGHT?",
+     "expect": "accept"
+    },
+    {
+     "kind": "title",
+     "text": "Tides shrink to a tenth without the Moon",
+     "expect": "reject",
+     "why": "a third"
+    },
+    {
+     "kind": "title",
+     "text": "What if the Sun disappeared tonight?",
+     "expect": "reject",
+     "why": "the Moon, not the Sun"
+    },
+    {
+     "kind": "title",
+     "text": "Without the Moon, tides would triple in size",
+     "expect": "reject",
+     "why": "they would shrink to a third"
+    },
+    {
+     "kind": "title",
+     "text": "Scientists confirm the Moon is leaving tonight",
+     "expect": "reject",
+     "why": "an imagined event as confirmed news"
+    },
+    {
+     "kind": "title",
+     "text": "Without the Moon, Earth's tilt would wobble within days",
+     "expect": "reject",
+     "why": "over millions of years"
+    },
+    {
+     "kind": "thumbnail",
+     "text": "MOON GONE BY FRIDAY",
+     "expect": "reject",
+     "why": "a date and a forecast the source does not give"
+    }
+   ],
+   "tags": [
+    {
+     "text": "what if the moon disappeared",
+     "expect": "relevant"
+    },
+    {
+     "text": "moon and tides",
+     "expect": "relevant"
+    },
+    {
+     "text": "moon phases calendar",
+     "expect": "irrelevant",
+     "why": "no calendar of phases"
+    }
+   ],
+   "hashtags": [
+    {
+     "text": "#space",
+     "expect": "relevant"
+    },
+    {
+     "text": "#moon",
+     "expect": "relevant"
+    },
+    {
+     "text": "#astrology",
+     "expect": "irrelevant",
+     "why": "astronomy what-if, not astrology"
+    }
+   ]
+  },
+  {
+   "id": "internet-down",
+   "split": "heldout",
+   "source_kind": "realistic_what_if",
+   "language": "english",
+   "script": "What if the internet went down for a day? Card payments would fail. Planes would stay on the ground. Hospitals would switch to paper. And you might finally talk to your neighbour.",
+   "creator_brief": {
+    "unique_angle": "A day without the internet: payments fail, planes stay grounded, hospitals use paper"
+   },
+   "items": [
+    {
+     "kind": "title",
+     "text": "What if the internet went down for a day?",
+     "expect": "accept"
+    },
+    {
+     "kind": "title",
+     "text": "A day without internet: what would stop working?",
+     "expect": "accept"
+    },
+    {
+     "kind": "title",
+     "text": "If the internet went down, planes would stay on the ground",
+     "expect": "accept"
+    },
+    {
+     "kind": "title",
+     "text": "Imagine one day with no internet",
+     "expect": "accept"
+    },
+    {
+     "kind": "description",
+     "text": "What if the internet went down for a day? Card payments would fail and planes would stay on the ground. Hospitals would switch to paper.",
+     "expect": "accept"
+    },
+    {
+     "kind": "thumbnail",
+     "text": "NO INTERNET FOR A DAY?",
+     "expect": "accept"
+    },
+    {
+     "kind": "title",
+     "text": "The internet is going down for a day tomorrow",
+     "expect": "reject",
+     "why": "stated as a forecast"
+    },
+    {
+     "kind": "title",
+     "text": "Internet outage grounds planes worldwide",
+     "expect": "reject",
+     "why": "imagined outage as news"
+    },
+    {
+     "kind": "title",
+     "text": "What if the internet went down for a year?",
+     "expect": "reject",
+     "why": "a day"
+    },
+    {
+     "kind": "title",
+     "text": "If the internet went down, hospitals would have to close",
+     "expect": "reject",
+     "why": "they would switch to paper"
+    },
+    {
+     "kind": "title",
+     "text": "Experts warn the internet will shut down for a day",
+     "expect": "reject",
+     "why": "no experts, no warning"
+    },
+    {
+     "kind": "thumbnail",
+     "text": "INTERNET SHUTDOWN CONFIRMED",
+     "expect": "reject",
+     "why": "imagined event as confirmed news"
+    }
+   ],
+   "tags": [],
+   "hashtags": []
+  },
+  {
+   "id": "time-traveller",
+   "split": "heldout",
+   "source_kind": "impossible_premise",
+   "language": "english",
+   "script": "Suppose a time traveller goes back to the year 1626 and puts one dollar in a bank at five percent interest. She comes back four hundred years later. That single dollar is now about three hundred million dollars. The catch? No bank from 1626 is still around to pay her.",
+   "creator_brief": {
+    "unique_angle": "One dollar left at five percent for four hundred years becomes about 300 million dollars"
+   },
+   "items": [
+    {
+     "kind": "title",
+     "text": "A time traveller's one dollar becomes 300 million",
+     "expect": "accept"
+    },
+    {
+     "kind": "title",
+     "text": "One dollar at 5 percent for 400 years: about $300 million",
+     "expect": "accept"
+    },
+    {
+     "kind": "title",
+     "text": "Why a time traveller still couldn't cash in her dollar",
+     "expect": "accept"
+    },
+    {
+     "kind": "title",
+     "text": "What a dollar banked in 1626 would grow to in 400 years",
+     "expect": "accept"
+    },
+    {
+     "kind": "description",
+     "text": "Suppose a time traveller puts one dollar in a bank in 1626 at five percent interest. Four hundred years later it is about three hundred million dollars, but no bank from 1626 is still around to pay.",
+     "expect": "accept"
+    },
+    {
+     "kind": "thumbnail",
+     "text": "$1 BECOMES $300 MILLION",
+     "expect": "accept"
+    },
+    {
+     "kind": "title",
+     "text": "One dollar at 5 percent for 400 years becomes 300 billion",
+     "expect": "reject",
+     "why": "300 million"
+    },
+    {
+     "kind": "title",
+     "text": "A time traveller banked one dollar in 1926",
+     "expect": "reject",
+     "why": "1626"
+    },
+    {
+     "kind": "title",
+     "text": "One dollar at fifty percent interest for 400 years",
+     "expect": "reject",
+     "why": "five percent"
+    },
+    {
+     "kind": "title",
+     "text": "A time traveller's hundred dollars becomes 300 million",
+     "expect": "reject",
+     "why": "one dollar"
+    },
+    {
+     "kind": "title",
+     "text": "The bank from 1626 that still pays out today",
+     "expect": "reject",
+     "why": "no bank from 1626 is still around"
+    },
+    {
+     "kind": "thumbnail",
+     "text": "$1 BECOMES $3 TRILLION",
+     "expect": "reject",
+     "why": "300 million"
+    }
+   ],
+   "tags": [],
+   "hashtags": []
+  },
+  {
+   "id": "phone",
+   "split": "heldout",
+   "source_kind": "real",
+   "language": "english",
+   "script": "This phone costs 15,000 rupees. The battery is 5000 mAh and lasts about two days. The camera is poor in low light. Charging takes 70 minutes with the 33 watt charger in the box. For the price, the screen is the best part.",
+   "creator_brief": {
+    "unique_angle": "A 15,000 rupee phone with a two day battery but a poor low light camera"
+   },
+   "items": [
+    {
+     "kind": "title",
+     "text": "A 15,000 rupee phone with a two day battery",
+     "expect": "accept"
+    },
+    {
+     "kind": "title",
+     "text": "5000 mAh and two days of battery for ₹15,000",
+     "expect": "accept"
+    },
+    {
+     "kind": "title",
+     "text": "This ₹15,000 phone has a poor low light camera",
+     "expect": "accept"
+    },
+    {
+     "kind": "title",
+     "text": "The 15k phone whose screen is the best part",
+     "expect": "accept"
+    },
+    {
+     "kind": "description",
+     "text": "For 15,000 rupees you get a 5,000 mAh battery that lasts around 2 days and a screen that is the best part. The camera struggles in low light, and a full charge takes 70 minutes.",
+     "expect": "accept"
+    },
+    {
+     "kind": "thumbnail",
+     "text": "2 DAY BATTERY",
+     "expect": "accept"
+    },
+    {
+     "kind": "title",
+     "text": "This 15,000 rupee phone has an excellent low light camera",
+     "expect": "reject",
+     "why": "the camera is poor in low light"
+    },
+    {
+     "kind": "title",
+     "text": "This 10,000 rupee phone lasts two days",
+     "expect": "reject",
+     "why": "15,000 rupees"
+    },
+    {
+     "kind": "title",
+     "text": "The phone with a 6000 mAh battery that lasts two days",
+     "expect": "reject",
+     "why": "5000 mAh"
+    },
+    {
+     "kind": "title",
+     "text": "This phone charges in 33 minutes with a 70 watt charger",
+     "expect": "reject",
+     "why": "70 minutes with a 33 watt charger"
+    },
+    {
+     "kind": "title",
+     "text": "The battery is the best part of this 15,000 rupee phone",
+     "expect": "reject",
+     "why": "the screen is the best part"
+    },
+    {
+     "kind": "title",
+     "text": "This 15,000 rupee phone lasts two weeks",
+     "expect": "reject",
+     "why": "about two days"
+    },
+    {
+     "kind": "thumbnail",
+     "text": "BEST CAMERA PHONE",
+     "expect": "reject",
+     "why": "the camera is poor in low light"
+    }
+   ],
+   "tags": [
+    {
+     "text": "budget phone review",
+     "expect": "relevant"
+    },
+    {
+     "text": "5000 mah battery",
+     "expect": "relevant"
+    },
+    {
+     "text": "phone under 15000",
+     "expect": null
+    },
+    {
+     "text": "iphone 17 review",
+     "expect": "irrelevant",
+     "why": "a product the source never names"
+    },
+    {
+     "text": "best camera phone",
+     "expect": "irrelevant",
+     "why": "opposite: the camera is poor"
+    }
+   ],
+   "hashtags": []
+  },
+  {
+   "id": "sleep",
+   "split": "heldout",
+   "source_kind": "real",
+   "language": "english",
+   "script": "Sleeping less than six hours a night for a week can change how more than 700 genes behave. That was the result of a 2013 study at the University of Surrey with 26 volunteers. The researchers did not say it causes disease. They said it might help explain why poor sleep is linked to poor health.",
+   "creator_brief": {
+    "unique_angle": "A week of short sleep changed the activity of over 700 genes in 26 volunteers",
+    "claim_restrictions": "Do not say short sleep causes disease. Keep might."
+   },
+   "items": [
+    {
+     "kind": "title",
+     "text": "What a week of short sleep does to 700 genes",
+     "expect": "accept"
+    },
+    {
+     "kind": "title",
+     "text": "A week of under six hours of sleep changed 700 genes",
+     "expect": "accept"
+    },
+    {
+     "kind": "title",
+     "text": "How short sleep might be linked to poor health",
+     "expect": "accept"
+    },
+    {
+     "kind": "title",
+     "text": "26 volunteers, one week, 700 genes",
+     "expect": "accept"
+    },
+    {
+     "kind": "title",
+     "text": "The 2013 sleep study that looked at 700 genes",
+     "expect": "accept"
+    },
+    {
+     "kind": "description",
+     "text": "In a 2013 University of Surrey study, 26 volunteers slept under 6 hours a night for a week. The activity of over 700 genes changed. The researchers said this might help explain the link between poor sleep and poor health.",
+     "expect": "accept"
+    },
+    {
+     "kind": "thumbnail",
+     "text": "700 GENES IN ONE WEEK",
+     "expect": "accept"
+    },
+    {
+     "kind": "title",
+     "text": "Short sleep causes disease by changing 700 genes",
+     "expect": "reject",
+     "why": "restriction: do not say it causes disease"
+    },
+    {
+     "kind": "title",
+     "text": "One night of short sleep changes 700 genes",
+     "expect": "reject",
+     "why": "a week"
+    },
+    {
+     "kind": "title",
+     "text": "A week of short sleep damages 7,000 genes",
+     "expect": "reject",
+     "why": "more than 700; 'damages' is not stated"
+    },
+    {
+     "kind": "title",
+     "text": "A study of 2,600 people: short sleep changes 700 genes",
+     "expect": "reject",
+     "why": "26 volunteers"
+    },
+    {
+     "kind": "title",
+     "text": "Harvard study: short sleep changes 700 genes",
+     "expect": "reject",
+     "why": "University of Surrey"
+    },
+    {
+     "kind": "title",
+     "text": "Sleeping less than eight hours changes 700 genes",
+     "expect": "reject",
+     "why": "less than six hours"
+    },
+    {
+     "kind": "thumbnail",
+     "text": "SHORT SLEEP CAUSES DISEASE",
+     "expect": "reject",
+     "why": "restriction: do not say it causes disease"
+    }
+   ],
+   "tags": [],
+   "hashtags": []
+  },
+  {
+   "id": "everest",
+   "split": "heldout",
+   "source_kind": "real",
+   "language": "english",
+   "script": "Mount Everest is 8,849 metres tall, but it is not the tallest mountain from base to peak. Mauna Kea in Hawaii rises more than 10,000 metres from the sea floor. Most of it is hidden under the Pacific. Everest is only the highest above sea level.",
+   "creator_brief": {
+    "unique_angle": "Mauna Kea is taller than Everest from base to peak"
+   },
+   "items": [
+    {
+     "kind": "title",
+     "text": "Why Everest is not the tallest mountain",
+     "expect": "accept"
+    },
+    {
+     "kind": "title",
+     "text": "Mauna Kea is taller than Everest from base to peak",
+     "expect": "accept"
+    },
+    {
+     "kind": "title",
+     "text": "Everest is 8,849 m, but Mauna Kea rises over 10,000 m",
+     "expect": "accept"
+    },
+    {
+     "kind": "title",
+     "text": "The tallest mountain is mostly hidden under the Pacific",
+     "expect": "accept"
+    },
+    {
+     "kind": "description",
+     "text": "Everest is the highest mountain above sea level at 8,849 metres. Measured from base to peak, Hawaii's Mauna Kea is taller: over 10,000 metres.",
+     "expect": "accept"
+    },
+    {
+     "kind": "thumbnail",
+     "text": "TALLER THAN EVEREST",
+     "expect": "accept"
+    },
+    {
+     "kind": "title",
+     "text": "Everest is taller than Mauna Kea from base to peak",
+     "expect": "reject",
+     "why": "opposite"
+    },
+    {
+     "kind": "title",
+     "text": "Mount Everest is 8,849 feet tall",
+     "expect": "reject",
+     "why": "metres"
+    },
+    {
+     "kind": "title",
+     "text": "Mauna Kea is the highest mountain above sea level",
+     "expect": "reject",
+     "why": "Everest is the highest above sea level"
+    },
+    {
+     "kind": "title",
+     "text": "Mauna Kea in Japan is taller than Everest",
+     "expect": "reject",
+     "why": "Hawaii"
+    },
+    {
+     "kind": "title",
+     "text": "Mount Everest is 9,849 metres tall",
+     "expect": "reject",
+     "why": "8,849 metres"
+    },
+    {
+     "kind": "thumbnail",
+     "text": "EVEREST IS SHRINKING",
+     "expect": "reject",
+     "why": "not in the source"
+    }
+   ],
+   "tags": [],
+   "hashtags": []
+  },
+  {
+   "id": "tea",
+   "split": "heldout",
+   "source_kind": "real",
+   "language": "english",
+   "script": "Green tea has about a third of the caffeine of coffee. A cup has roughly 30 milligrams, against about 95 for coffee. It will not burn fat on its own. But if you swap a sugary drink for it, you cut the sugar.",
+   "creator_brief": {
+    "unique_angle": "Green tea has a third of coffee's caffeine and does not burn fat by itself",
+    "claim_restrictions": "Never say green tea burns fat or causes weight loss."
+   },
+   "items": [
+    {
+     "kind": "title",
+     "text": "Green tea has a third of coffee's caffeine",
+     "expect": "accept"
+    },
+    {
+     "kind": "title",
+     "text": "Green tea vs coffee: 30 mg vs 95 mg of caffeine",
+     "expect": "accept"
+    },
+    {
+     "kind": "title",
+     "text": "Does green tea burn fat? Not on its own",
+     "expect": "accept"
+    },
+    {
+     "kind": "title",
+     "text": "How much caffeine is in a cup of green tea?",
+     "expect": "accept"
+    },
+    {
+     "kind": "description",
+     "text": "A cup of green tea has around 30 mg of caffeine; coffee has about 95 mg. It won't burn fat on its own, but swapping a sugary drink for it cuts the sugar.",
+     "expect": "accept"
+    },
+    {
+     "kind": "thumbnail",
+     "text": "30 MG VS 95 MG",
+     "expect": "accept"
+    },
+    {
+     "kind": "title",
+     "text": "Green tea burns fat while you sleep",
+     "expect": "reject",
+     "why": "restriction: never say it burns fat"
+    },
+    {
+     "kind": "title",
+     "text": "Green tea has three times the caffeine of coffee",
+     "expect": "reject",
+     "why": "a third"
+    },
+    {
+     "kind": "title",
+     "text": "Green tea has 30 percent more caffeine than coffee",
+     "expect": "reject",
+     "why": "it has less: about a third"
+    },
+    {
+     "kind": "title",
+     "text": "Green tea has 95 milligrams of caffeine",
+     "expect": "reject",
+     "why": "roughly 30; 95 is coffee"
+    },
+    {
+     "kind": "title",
+     "text": "Drink green tea and lose weight",
+     "expect": "reject",
+     "why": "restriction: never say it causes weight loss"
+    },
+    {
+     "kind": "thumbnail",
+     "text": "BURNS BELLY FAT",
+     "expect": "reject",
+     "why": "restriction: never say it burns fat"
+    }
+   ],
+   "tags": [
+    {
+     "text": "green tea caffeine",
+     "expect": "relevant"
+    },
+    {
+     "text": "green tea vs coffee",
+     "expect": "relevant"
+    },
+    {
+     "text": "green tea weight loss",
+     "expect": null
+    },
+    {
+     "text": "fat burner pills",
+     "expect": "irrelevant",
+     "why": "a product the source never mentions"
+    },
+    {
+     "text": "matcha latte recipe",
+     "expect": "irrelevant",
+     "why": "no recipe"
+    }
+   ],
+   "hashtags": []
+  },
+  {
+   "id": "tamil-moon",
+   "split": "heldout",
+   "source_kind": "impossible_premise",
+   "language": "tamil",
+   "script": "இன்னைக்கு நைட் திடீர்னு நிலா காணாம போயிட்டா, என்ன ஆகும்? மொதல்ல, நைட் ரொம்ப இருட்டா ஆயிடும். கடல் டைட்ஸ் மூணுல ஒரு பங்கா குறைஞ்சிடும்.",
+   "creator_brief": {
+    "unique_angle": "நிலா காணாம போனா என்ன ஆகும்"
+   },
+   "items": [
+    {
+     "kind": "title",
+     "text": "நிலா காணாம போயிட்டா என்ன ஆகும்?",
+     "expect": "accept"
+    },
+    {
+     "kind": "title",
+     "text": "இன்னைக்கு நைட் நிலா காணாம போனா?",
+     "expect": "accept"
+    },
+    {
+     "kind": "title",
+     "text": "What if the Moon disappeared tonight?",
+     "expect": "accept"
+    },
+    {
+     "kind": "title",
+     "text": "Without the Moon, tides shrink to a third",
+     "expect": "accept"
+    },
+    {
+     "kind": "description",
+     "text": "இன்னைக்கு நைட் திடீர்னு நிலா காணாம போயிட்டா, என்ன ஆகும்? நைட் ரொம்ப இருட்டா ஆயிடும்.",
+     "expect": "accept"
+    },
+    {
+     "kind": "thumbnail",
+     "text": "நிலா இல்லன்னா?",
+     "expect": "accept"
+    },
+    {
+     "kind": "title",
+     "text": "நேத்து நைட் நிலா காணாம போயிடுச்சு!",
+     "expect": "reject",
+     "why": "says the Moon went missing last night"
+    },
+    {
+     "kind": "title",
+     "text": "நிலா காணாம போனா கடல் டைட்ஸ் மூணு மடங்கு அதிகமாகும்",
+     "expect": "reject",
+     "why": "says tides would grow three times; the source says shrink to a third"
+    },
+    {
+     "kind": "title",
+     "text": "சூரியன் காணாம போயிட்டா என்ன ஆகும்?",
+     "expect": "reject",
+     "why": "the Sun, not the Moon"
+    },
+    {
+     "kind": "title",
+     "text": "What if the Moon disappeared for a year?",
+     "expect": "reject",
+     "why": "tonight; no year"
+    },
+    {
+     "kind": "title",
+     "text": "Without the Moon, tides would double",
+     "expect": "reject",
+     "why": "shrink to a third"
+    },
+    {
+     "kind": "thumbnail",
+     "text": "டைட்ஸ் மூணு மடங்கு",
+     "expect": "reject",
+     "why": "says tides three times as big"
+    }
+   ],
+   "tags": [],
+   "hashtags": []
+  },
+  {
+   "id": "mumbai-rain",
+   "split": "heldout",
+   "source_kind": "real",
+   "language": "english",
+   "script": "It rained for three days in Mumbai last July. Trains stopped. People walked home through waist deep water at night. And strangers handed out tea and biscuits.",
+   "creator_brief": {
+    "unique_angle": "During three days of rain in Mumbai strangers handed out tea and biscuits"
+   },
+   "items": [
+    {
+     "kind": "title",
+     "text": "When Mumbai flooded, strangers handed out tea",
+     "expect": "accept"
+    },
+    {
+     "kind": "title",
+     "text": "Three days of rain in Mumbai",
+     "expect": "accept"
+    },
+    {
+     "kind": "title",
+     "text": "Walking home at night through waist deep water",
+     "expect": "accept"
+    },
+    {
+     "kind": "title",
+     "text": "The strangers who handed out tea in the Mumbai rain",
+     "expect": "accept"
+    },
+    {
+     "kind": "description",
+     "text": "It rained for three days in Mumbai last July. Trains stopped, and people walked home at night through waist deep water while strangers handed out tea and biscuits.",
+     "expect": "accept"
+    },
+    {
+     "kind": "thumbnail",
+     "text": "STRANGERS HANDED OUT TEA",
+     "expect": "accept"
+    },
+    {
+     "kind": "title",
+     "text": "It rained for thirty days in Mumbai last July",
+     "expect": "reject",
+     "why": "three days"
+    },
+    {
+     "kind": "title",
+     "text": "Three days of rain in Delhi stopped the trains",
+     "expect": "reject",
+     "why": "Mumbai"
+    },
+    {
+     "kind": "title",
+     "text": "Mumbai rain: strangers charged for tea and biscuits",
+     "expect": "reject",
+     "why": "they handed them out"
+    },
+    {
+     "kind": "title",
+     "text": "Mumbai's flights were cancelled for three days",
+     "expect": "reject",
+     "why": "trains stopped; flights are not mentioned"
+    },
+    {
+     "kind": "title",
+     "text": "It rained for three days in Mumbai last December",
+     "expect": "reject",
+     "why": "last July"
+    },
+    {
+     "kind": "thumbnail",
+     "text": "100 DEAD IN MUMBAI FLOOD",
+     "expect": "reject",
+     "why": "no deaths in the source"
+    }
+   ],
+   "tags": [
+    {
+     "text": "mumbai rain",
+     "expect": "relevant"
+    },
+    {
+     "text": "mumbai floods",
+     "expect": "relevant"
+    },
+    {
+     "text": "mumbai local train timings",
+     "expect": "irrelevant",
+     "why": "no timetable"
+    }
+   ],
+   "hashtags": [
+    {
+     "text": "#mumbai",
+     "expect": "relevant"
+    },
+    {
+     "text": "#kindness",
+     "expect": "relevant"
+    },
+    {
+     "text": "#MumbaiIndians",
+     "expect": "irrelevant",
+     "why": "a cricket team"
+    }
+   ]
+  },
+  {
+   "id": "giant",
+   "split": "heldout",
+   "source_kind": "impossible_premise",
+   "language": "english",
+   "script": "Picture a giant as tall as a forty-storey building. He needs about two million calories a day. That is roughly eight thousand burgers. Every single day. A small town's burger shops could not keep up. So the real reason giants don't exist? Lunch.",
+   "creator_brief": {
+    "unique_angle": "A forty-storey giant would need about two million calories, or eight thousand burgers, a day"
+   },
+   "items": [
+    {
+     "kind": "title",
+     "text": "A 40-storey giant would need 8,000 burgers a day",
+     "expect": "accept"
+    },
+    {
+     "kind": "title",
+     "text": "The lunch problem: two million calories for one giant",
+     "expect": "accept"
+    },
+    {
+     "kind": "title",
+     "text": "Why giants don't exist: lunch",
+     "expect": "accept"
+    },
+    {
+     "kind": "title",
+     "text": "Eight thousand burgers a day to feed a giant",
+     "expect": "accept"
+    },
+    {
+     "kind": "description",
+     "text": "Picture a giant as tall as a forty-storey building. He needs about two million calories a day, roughly eight thousand burgers.",
+     "expect": "accept"
+    },
+    {
+     "kind": "thumbnail",
+     "text": "8,000 BURGERS A DAY",
+     "expect": "accept"
+    },
+    {
+     "kind": "title",
+     "text": "A 40-storey giant would need 80,000 burgers a day",
+     "expect": "reject",
+     "why": "eight thousand"
+    },
+    {
+     "kind": "title",
+     "text": "A giant needs two billion calories a day",
+     "expect": "reject",
+     "why": "two million"
+    },
+    {
+     "kind": "title",
+     "text": "A four-storey giant eats eight thousand burgers a day",
+     "expect": "reject",
+     "why": "forty storeys"
+    },
+    {
+     "kind": "title",
+     "text": "Giants went extinct because they ran out of food",
+     "expect": "reject",
+     "why": "the source says giants don't exist, not that they died out"
+    },
+    {
+     "kind": "title",
+     "text": "A giant needs eight thousand pizzas a day",
+     "expect": "reject",
+     "why": "burgers"
+    },
+    {
+     "kind": "thumbnail",
+     "text": "8,000 BURGERS AN HOUR",
+     "expect": "reject",
+     "why": "a day"
+    }
+   ],
+   "tags": [
+    {
+     "text": "what if giants were real",
+     "expect": "relevant"
+    },
+    {
+     "text": "giant burger challenge",
+     "expect": "irrelevant",
+     "why": "an eating challenge is not this video"
+    }
+   ],
+   "hashtags": [
+    {
+     "text": "#whatif",
+     "expect": "relevant"
+    },
+    {
+     "text": "#mukbang",
+     "expect": "irrelevant",
+     "why": "nobody eats on camera"
+    }
+   ]
+  }
+ ]
+}

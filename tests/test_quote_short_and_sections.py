@@ -178,16 +178,23 @@ class PackagingSectionTests(unittest.TestCase):
                 {"exact_quote": QUOTE, "visual_requirements": VISUAL}, validated=True, focus_phrases=tags,
             )
         }
-        self.assertEqual(texts["The heavy weight of impossible love 🌧️ #shorts"], "IMPOSSIBLE LOVE")
-        self.assertNotIn("QUOTES", texts["Sad love quotes about an impossible connection 💔 #shorts"])
-        self.assertEqual(texts["Love quotes for when it can never be 🌧️ #shorts"], "LOVE QUOTES")
-        fallback = texts["The pain of being in love with what cannot be 🥀 #shorts"]
-        self.assertFalse(fallback.split()[-1].lower() in {"cannot", "it", "when", "being", "in"}, fallback)
+        # Round 2 (plan 8.3, 24 Dec): a tag found in the title ("IMPOSSIBLE LOVE", "LOVE QUOTES",
+        # "COLD BREW COFFEE RECIPE") is never the thumbnail line, and these titles name a subject
+        # without a clause of their own, so no line is suggested for any of them.
+        self.assertEqual(set(texts.values()), {""})
         packages = build_title_thumbnail_packages(
             [{"title": "Cold brew coffee recipe at home without special equipment"}], {}, validated=True,
             focus_phrases=["cold brew coffee recipe", "cold brew at home"],
         )
-        self.assertEqual(packages[0]["thumbnail_text"], "COLD BREW COFFEE RECIPE")
+        self.assertEqual((packages[0]["thumbnail_text"], packages[0]["thumbnail_source"]), ("", "none"))
+        # The subject is kept by the line the writer returns for the title.
+        packages = build_title_thumbnail_packages(
+            [{"title": "The heavy weight of impossible love 🌧️ #shorts"}],
+            {"exact_quote": QUOTE, "visual_requirements": VISUAL}, validated=True, focus_phrases=tags,
+            writer_lines={"The heavy weight of impossible love 🌧️ #shorts": "LOVE THAT NEVER HAPPENS"},
+        )
+        self.assertEqual((packages[0]["thumbnail_text"], packages[0]["thumbnail_source"]),
+                         ("LOVE THAT NEVER HAPPENS", "writer"))
 
     def test_word_forms_match_the_search_phrase(self):
         from win_engine.analysis.generation_quality import keyword_placement
@@ -197,7 +204,8 @@ class PackagingSectionTests(unittest.TestCase):
             [{"title": "When loving what can never be hurts the most 💔 #shorts"}],
             {"exact_quote": QUOTE}, validated=True, focus_phrases=["impossible love", "love quotes"],
         )]
-        self.assertEqual(texts, ["IMPOSSIBLE LOVE"])
+        # Round 2 (plan 8.3): the tag "IMPOSSIBLE LOVE" is no thumbnail line; the title has no short clause.
+        self.assertEqual(texts, [""])
 
     def test_validated_search_tags_are_not_pruned_for_the_score(self):
         from win_engine.generation.quality_refinement import refine_package
@@ -298,8 +306,10 @@ class PackagingSectionTests(unittest.TestCase):
         with patch.object(gemini_client, "is_available", return_value=False):
             refined, _ = refine_package(package, script=betrayal, brief=brief, language="english", region="global",
                                         evidence=evidence, competitors=[])
-        self.assertEqual(refined["title"], "If you didn't find out, they wouldn't have told you #shorts")
-        self.assertIn("Hidden betrayal hurts the deepest #shorts", refined["variants"])
+        # Round 2 follow-up (owner's rule: the exact quote is the title): the 92-character quote fits a
+        # title, so it is added and leads; the punchline title still outranks the search phrase.
+        self.assertEqual(refined["variants"], [betrayal, "If you didn't find out, they wouldn't have told you #shorts",
+                                               "Hidden betrayal hurts the deepest #shorts"])
 
     def test_a_validated_search_tag_meets_the_tag_bar(self):
         evidence = {"subject_terms": ["love"], "selected_keywords": [
@@ -329,7 +339,8 @@ class PackagingSectionTests(unittest.TestCase):
         for item in package:
             self.assertNotIn(": A brief", item["why_click"])
             self.assertNotIn("backed by Rainy", item["why_click"])
-        self.assertIn("background (rainy road with vehicles)", package[1]["why_click"])
+            # Round 2 (ROUND1 L6): the appended sentence about the background is gone.
+            self.assertNotIn("background", item["why_click"])
 
     def test_quote_short_sections_follow_the_real_tags(self):
         related = ["love quotes", "impossible love", "painful love"]
@@ -394,7 +405,8 @@ class LongFormSectionTests(unittest.TestCase):
             [{"title": "Every hidden detail you missed in the new GTA 6 footage"}], {}, validated=True,
             focus_phrases=["gta 6 trailer 2", "gta 6 hidden details", "vice city map"],
         )]
-        self.assertEqual(texts, ["GTA 6 HIDDEN DETAILS"])
+        # Round 2 (plan 8.3): a search phrase is a tag, not a thumbnail line; the title's own clause is.
+        self.assertEqual(texts, ["EVERY HIDDEN DETAIL YOU MISSED"])
 
     def test_thumbnail_style_follows_the_format(self):
         self.assertEqual(build_thumbnail_strategy({}, "Munnar trip budget for two", "Story", video_format="vlog")["style"],

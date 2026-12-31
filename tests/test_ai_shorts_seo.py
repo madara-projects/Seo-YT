@@ -116,7 +116,7 @@ class ToneFitTests(unittest.TestCase):
         planned = seo.quote_understanding(TIRED, {"creative_direction": {"tone": "sad"}})
         self.assertEqual(planned["tone"], "sad")
         self.assert_not_motivational(TIRED, planned)
-        self.assertEqual(seo.ai_short_hashtags({"ai_shorts": planned}, TIRED), ["#shorts", "#quotes", "#sadquotes"])
+        self.assertEqual(seo.ai_short_hashtags({"ai_shorts": planned}, TIRED), ["#quotes", "#sadquotes", "#shorts"])
         local = seo.quote_understanding(TIRED, {})
         self.assertIn(local["tone"], {"sad", "lonely"})
         self.assert_not_motivational(TIRED, local)
@@ -128,13 +128,13 @@ class ToneFitTests(unittest.TestCase):
         # Sarcasm is the planner's to read; its tone then decides over the word "proud".
         planned = seo.quote_understanding(SARCASTIC, {"creative_direction": {"tone": "bittersweet"}})
         self.assert_not_motivational(SARCASTIC, planned)
-        self.assertEqual(seo.ai_short_hashtags({"ai_shorts": planned}, SARCASTIC)[-1], "#lifequotes")
+        self.assertEqual(seo.ai_short_hashtags({"ai_shorts": planned}, SARCASTIC)[-2], "#lifequotes")
 
     def test_a_theme_that_fits_the_tone_still_names_the_hashtag(self):
         planned = seo.quote_understanding(USEFUL, {"creative_direction": {"tone": "angry"}})
-        self.assertEqual(seo.ai_short_hashtags({"ai_shorts": planned}, USEFUL)[-1], "#selfworth")
+        self.assertEqual(seo.ai_short_hashtags({"ai_shorts": planned}, USEFUL)[-2], "#selfworth")
         planned = seo.quote_understanding(PROUD, {"creative_direction": {"tone": "uplifting"}})
-        self.assertEqual(seo.ai_short_hashtags({"ai_shorts": planned}, PROUD)[-1], "#motivation")
+        self.assertEqual(seo.ai_short_hashtags({"ai_shorts": planned}, PROUD)[-2], "#motivation")
 
     def test_three_planner_themes_lead_and_the_quotes_words_only_top_up(self):
         # Each planner theme is tied to the quote: by its tone family, or by the planner's reading ("effort").
@@ -180,7 +180,7 @@ class DescriptionTests(unittest.TestCase):
         self.assertEqual(package["generation_source"], "gemini")
         self.assertNotIn("breakup", package["description"])
         self.assertEqual(package["description"],
-                         f"{HEALED}\n\nHave you noticed how far you have come?\n\n#shorts #quotes #healing")
+                         f"{HEALED}\n\nHave you noticed how far you have come?\n\n#quotes #healing #shorts")
 
     def test_every_safe_question_passes_the_quality_gate_for_its_quote(self):
         from win_engine.analysis.generation_quality import evaluate_package_quality
@@ -263,7 +263,7 @@ class HashtagTests(unittest.TestCase):
                  "The quietest people usually have the loudest minds.": "#deepquotes"}
         for quote, feeling in cases.items():
             with self.subTest(quote=quote):
-                self.assertEqual(seo.ai_short_hashtags(None, quote), ["#shorts", "#quotes", feeling])
+                self.assertEqual(seo.ai_short_hashtags(None, quote), ["#quotes", feeling, "#shorts"])
 
 
 class TagTests(unittest.TestCase):
@@ -324,8 +324,11 @@ class TagTests(unittest.TestCase):
         self.assertIn("No search theme could be read", verified["tag_note"])
 
     def test_the_shared_selectors_phrases_top_up_a_short_list_but_its_lone_words_never(self):
-        brief = _brief(PROUD, FakeSuggest(untyped=("quotes", "motivation")))
-        self.assertEqual(brief["ai_shorts"]["subject_tags"], [])
+        # Round 2 (REVIEW2 M5): themes YouTube suggests nothing for are kept up to three and labelled,
+        # so the list is short only when the reading gave no theme tag at all.
+        asked = _brief(PROUD, FakeSuggest(untyped=("quotes", "motivation")))["ai_shorts"]["subject_tags"]
+        self.assertEqual([row["demand_state"] for row in asked], ["not_found"] * 3)
+        brief = {"exact_quote": PROUD, "ai_shorts": {**seo.quote_understanding(PROUD, {}), "subject_tags": []}}
         tags, _ = seo.final_tags(brief, ["useful", "hard work quotes", "yt", "shorts"], {}, quote=PROUD)
         self.assertEqual(tags, ["hard work quotes", "yt", "shorts"])
 
@@ -387,8 +390,9 @@ class PackageTests(unittest.TestCase):
                 self.assertEqual(package["tags"][-2:], ["yt", "shorts"])
                 self.assertGreaterEqual(len(subject), 3, package["tags"])
                 self.assertTrue(all(len(tag.split()) >= 2 for tag in subject), subject)
-                self.assertEqual(package["hashtags"], ["#shorts", "#quotes", feeling])
-                self.assertTrue(package["description"].rstrip().endswith(f"#shorts #quotes {feeling}"))
+                # The two that name the video lead; #shorts closes the list (YouTube shows the first three).
+                self.assertEqual(package["hashtags"], ["#quotes", feeling, "#shorts"])
+                self.assertTrue(package["description"].rstrip().endswith(f"#quotes {feeling} #shorts"))
                 self.assertIn(quote, package["description"])
                 # The exact quote, then a reflective line, then the hashtags.
                 reflection = seo._flat_words(package["description"].replace(quote, " ")).split()
@@ -431,10 +435,26 @@ class PackageTests(unittest.TestCase):
         self.assertEqual(package["creator_brief"]["ai_shorts"]["tone_source"], "planner")
 
     def test_a_package_left_with_too_few_tags_is_not_green(self):
+        # Round 2 (REVIEW2 M5): with nothing suggested for any theme the Short no longer ships yt and
+        # shorts alone. Three themes are kept, labelled not found, and the rest are on record.
         with patch.object(seo, "suggest_client", return_value=FakeSuggest(untyped=("quotes", "self", "motivation"))):
             package = self.generate(PROUD)["package"]
         subject = [tag for tag in package["tags"] if seo.meaningful_tag(tag)]
-        self.assertLess(len(subject), 3)
+        self.assertEqual(len(subject), 3, package["tags"])
+        self.assertEqual(package["tags"][-2:], ["yt", "shorts"])
+        states = {row["keyword"]: row.get("demand_state") for row in package["keyword_research"]["selected_keywords"]}
+        self.assertEqual({states[tag] for tag in subject}, {"not_found"})
+        self.assertEqual(package["generation_quality"]["sections"]["tags"]["not_found"], 3)
+        left_out = [row["keyword"] for row in package["keyword_research"]["rejected_candidates"]
+                    if row.get("reason") == "no_youtube_search_suggestion"]
+        self.assertTrue(left_out)
+        self.assertNotEqual(package["generation_quality"]["verdict"], "GREEN")
+        # Too few tags specific to the quote still keeps an AI Short from GREEN: only the two broad
+        # searches are typed, so one specific theme is taken back and one specific tag is not two.
+        with patch.object(seo, "suggest_client", return_value=FakeSuggest(untyped=("proud", "self", "keep"))):
+            package = self.generate(PROUD)["package"]
+        subject = [tag for tag in package["tags"] if seo.meaningful_tag(tag)]
+        self.assertLess(len([tag for tag in subject if not seo.is_generic_tag(tag)]), 2, subject)
         self.assertNotEqual(package["generation_quality"]["verdict"], "GREEN")
         codes = [item.get("code") for item in package["generation_quality"]["warnings"]]
         self.assertIn("sparse_subject_tags", codes)
@@ -473,25 +493,25 @@ class RoundTwoReviewTests(unittest.TestCase):
         self.assertEqual(reading["planner_hashtag"], "#selfrespect")
         self.assertEqual(reading["planner_emojis"], ["🏆"])  # 🛑 is literal; 🥀 is against a calm tone
         brief = {"exact_quote": SILENCE, "ai_shorts": reading}
-        self.assertEqual(seo.ai_short_hashtags(brief, SILENCE)[-1], "#selfrespect")
+        self.assertEqual(seo.ai_short_hashtags(brief, SILENCE)[-2], "#selfrespect")
         self.assertTrue(seo.style_title("The best answer", SILENCE, brief).endswith("🏆 #shorts"))
         # Not a feeling hashtag, or one against the tone: the quote's theme, then its tone, stand in.
         for hashtag in ("#viral", "#motivation", "not a hashtag!"):
             with self.subTest(hashtag=hashtag):
                 reading = seo.quote_understanding(TIRED, {"creative_direction": {"tone": "sad", "hashtag": hashtag}})
                 self.assertEqual(reading["planner_hashtag"], "")
-                self.assertEqual(seo.ai_short_hashtags({"ai_shorts": reading}, TIRED)[-1], "#sadquotes")
+                self.assertEqual(seo.ai_short_hashtags({"ai_shorts": reading}, TIRED)[-2], "#sadquotes")
 
     def test_the_reviewed_hashtags_without_a_planner_reading(self):
         cases = {SILENCE: "#selfrespect", MISS: "#movingon", HOME: "#love"}
         for quote, hashtag in cases.items():
             with self.subTest(quote=quote):
-                self.assertEqual(seo.ai_short_hashtags(None, quote)[-1], hashtag)
+                self.assertEqual(seo.ai_short_hashtags(None, quote)[-2], hashtag)
         # The quote's own theme wins over a planner search theme about heartbreak.
         plan = {"creative_direction": {"tone": "sad",
                                        "search_themes": ["heartbreak quotes", "fake love quotes", "being used quotes"]}}
         brief = {"ai_shorts": seo.quote_understanding(USEFUL, plan)}
-        self.assertEqual(seo.ai_short_hashtags(brief, USEFUL)[-1], "#selfworth")
+        self.assertEqual(seo.ai_short_hashtags(brief, USEFUL)[-2], "#selfworth")
 
     def test_the_reviewed_emojis_come_from_the_theme_before_the_tone(self):
         cases = {SILENCE: "👑", EXPLAIN: "👑", HOME: "❤️"}
@@ -508,28 +528,30 @@ class RoundTwoReviewTests(unittest.TestCase):
                 reading = seo.quote_understanding(TIRED, {"creative_direction": {"tone": "sad"}}, language=language)
                 self.assertEqual(reading["search_themes"][:2], ["tamil sad quotes", "tamil quotes"])
                 brief = {"ai_shorts": reading}
-                self.assertEqual(seo.ai_short_hashtags(brief, TIRED), ["#shorts", "#tamilquotes", "#sadquotes"])
+                self.assertEqual(seo.ai_short_hashtags(brief, TIRED), ["#tamilquotes", "#sadquotes", "#shorts"])
                 verified = seo.verify_subject_tags(reading, quote=TIRED, language=language, client=FakeSuggest())
                 self.assertEqual([row["keyword"] for row in verified["subject_tags"]][:2],
                                  ["tamil sad quotes", "tamil quotes"])
-        self.assertEqual(seo.ai_short_hashtags(None, TIRED)[1], "#quotes")
+        self.assertEqual(seo.ai_short_hashtags(None, TIRED)[0], "#quotes")
 
-    def test_an_exact_quote_title_up_to_90_characters_is_not_downgraded_and_keyword_noise_goes(self):
+    def test_keyword_noise_goes_and_any_other_warning_still_holds_the_verdict(self):
+        # The gate no longer has a title-length band (YouTube's only limit is 100 characters), so
+        # the one note this step drops is the keyword-placement note, which means nothing for a quote title.
         title = f"{EXPLAIN[:-1]} 👑 #shorts"
-        noise = {"code": "primary_keyword_missing_from_title", "field": "title", "severity": "info", "message": "x"}
-        band = {"code": "title_length_outside_band", "field": "title", "severity": "warning", "message": "x"}
-        gate = {"verdict": "YELLOW", "passed": True, "warnings": [noise, band],
-                "final_seo_quality": {"verdict": "YELLOW", "warnings": [noise, band]}}
+        noise = {"code": "primary_keyword_missing_from_title", "field": "title", "severity": "warning", "message": "x"}
+        gate = {"verdict": "YELLOW", "passed": True, "warnings": [noise],
+                "final_seo_quality": {"verdict": "YELLOW", "warnings": [noise]}}
         tags = ["self respect quotes", "misunderstood quotes", "attitude quotes", "yt", "shorts"]
         final = seo.finalize_gate(gate, title, tags, EXPLAIN)
         self.assertEqual((final["verdict"], final["final_seo_quality"]["verdict"]), ("GREEN", "GREEN"))
         self.assertEqual(final["warnings"], [])
-        # A paraphrase keeps the band warning, and any other warning still holds the verdict.
-        paraphrase = "A paraphrase of the quote that runs long 👑 #shorts"
-        self.assertEqual(seo.finalize_gate(gate, paraphrase, tags, EXPLAIN)["verdict"], "YELLOW")
-        other = {"code": "title_duplicates_on_screen_quote", "field": "title", "severity": "warning", "message": "x"}
-        held = {**gate, "final_seo_quality": {"verdict": "YELLOW", "warnings": [band, other]}}
+        other = {"code": "description_too_short", "field": "description", "severity": "warning", "message": "x"}
+        held = {**gate, "final_seo_quality": {"verdict": "YELLOW", "warnings": [noise, other]}}
         self.assertEqual(seo.finalize_gate(held, title, tags, EXPLAIN)["verdict"], "YELLOW")
+        # A note that says the wording was not verified is never dropped and never lifted.
+        unread = {"code": "claims_not_verified", "field": "package", "severity": "warning", "message": "x"}
+        limited = {**gate, "warnings": [noise, unread]}
+        self.assertEqual(seo.finalize_gate(limited, title, tags, EXPLAIN)["verdict"], "YELLOW")
 
 
 class RecentScenesTests(unittest.TestCase):
@@ -609,7 +631,7 @@ class RoundThreeReviewTests(unittest.TestCase):
         def hashtag(quote, tone, proposed, typed=()):
             reading = seo.quote_understanding(quote, {"creative_direction": {"tone": tone, "hashtag": proposed}})
             reading["search_demand"] = {"validated_keywords": list(typed)}
-            return seo.ai_short_hashtags({"ai_shorts": reading}, quote)[-1]
+            return seo.ai_short_hashtags({"ai_shorts": reading}, quote)[-2]
 
         self.assertEqual(hashtag(HEART, "numb", "#emotionalwall"), "#heartbreak")
         self.assertEqual(hashtag(HOME, "romantic", "#longing"), "#love")
@@ -636,7 +658,7 @@ class RoundThreeReviewTests(unittest.TestCase):
             with self.subTest(language=language):
                 reading = seo.quote_understanding(TIRED, {"creative_direction": {"tone": "sad"}}, language=language)
                 self.assertEqual(reading["search_themes"][:3], ["hindi shayari", "hindi sad quotes", "hindi quotes"])
-                self.assertEqual(seo.ai_short_hashtags({"ai_shorts": reading}, TIRED)[:2], ["#shorts", "#hindiquotes"])
+                self.assertEqual(seo.ai_short_hashtags({"ai_shorts": reading}, TIRED)[::2], ["#hindiquotes", "#shorts"])
 
     def test_a_package_always_offers_three_title_options(self):
         titles = seo.order_titles([GOODBYE], GOODBYE)
@@ -646,7 +668,8 @@ class RoundThreeReviewTests(unittest.TestCase):
         self.assertEqual(seo.quote_clauses("Breathe."), [])
 
     def test_the_package_stage_has_room_for_the_writers_repair(self):
-        self.assertEqual((ai_shorts.PLANNER_MAX_CALLS, ai_shorts.PACKAGE_MAX_CALLS, ai_shorts.MAX_GEMINI_CALLS), (3, 3, 6))
+        # The writer, its repair, the one refinement and the one model review of the final copy.
+        self.assertEqual((ai_shorts.PLANNER_MAX_CALLS, ai_shorts.PACKAGE_MAX_CALLS, ai_shorts.MAX_GEMINI_CALLS), (3, 4, 7))
 
 SPORTS = ["football quotes", "cricket quotes", "basketball quotes"]
 
@@ -692,7 +715,8 @@ class RelatednessTests(unittest.TestCase):
                          round(sum(scores) / len(scores), 1))
 
     def test_the_shared_selectors_unrelated_top_ups_are_refused(self):
-        brief = _brief(PROUD, FakeSuggest(untyped=("quotes", "motivation")))
+        # A reading with no theme tag of its own (round 2: unfound themes are otherwise kept up to three).
+        brief = {"exact_quote": PROUD, "ai_shorts": {**seo.quote_understanding(PROUD, {}), "subject_tags": []}}
         tags, evidence = seo.final_tags(brief, ["football quotes", "hard work quotes", "yt", "shorts"], {}, quote=PROUD)
         self.assertEqual(tags, ["hard work quotes", "yt", "shorts"])
         self.assertIn({"keyword": "football quotes", "reason": "unrelated_to_quote", "source": "shared_selector"},
@@ -811,9 +835,9 @@ class ToneConsistencyTests(unittest.TestCase):
         self.assertIn({"keyword": "romantic quotes", "reason": "contradicts_tone", "source": "shared_selector"},
                       topped_evidence["rejected_candidates"])
         # Viewers type "love hurts quotes" here, so #lovehurts; otherwise #heartbreak, never #love.
-        self.assertEqual(seo.ai_short_hashtags(brief, LOVE_KILLS)[-1], "#lovehurts")
+        self.assertEqual(seo.ai_short_hashtags(brief, LOVE_KILLS)[-2], "#lovehurts")
         untyped = self._brief(LOVE_KILLS, LOVE_KILLS_DIRECTION, FakeSuggest(untyped=("love hurts",)))
-        self.assertEqual(seo.ai_short_hashtags(untyped, LOVE_KILLS)[-1], "#heartbreak")
+        self.assertEqual(seo.ai_short_hashtags(untyped, LOVE_KILLS)[-2], "#heartbreak")
         self.assertEqual(brief["ai_shorts"]["planner_emojis"], [])  # ❤️ and 🌅 are warm, 🌾 is the footage
         self.assertIn(title_emojis(seo.style_title("Only love can kill", LOVE_KILLS, brief))[0], PAIN_EMOJIS)
         self.assertTrue(seo.contradicts_tone("good vibes quotes", "sad"))
@@ -827,7 +851,7 @@ class ToneConsistencyTests(unittest.TestCase):
         tags, _ = seo.final_tags(brief, [], {}, quote=HOME)
         self.assertIn("love quotes", tags)
         self.assertNotIn("sad love quotes", tags)
-        self.assertEqual(seo.ai_short_hashtags(brief, HOME)[-1], "#love")
+        self.assertEqual(seo.ai_short_hashtags(brief, HOME)[-2], "#love")
         self.assertTrue(seo.style_title("Home is a person", HOME, brief).endswith("❤️ #shorts"))
 
     def test_the_delivered_package_and_its_trace_agree(self):
@@ -839,7 +863,8 @@ class ToneConsistencyTests(unittest.TestCase):
                                                   parts=1)["package"]
         self.assertNotIn("romantic quotes", package["tags"])
         self.assertTrue(PAINFUL_LOVE & set(package["tags"]), package["tags"])
-        self.assertIn(package["hashtags"][-1], {"#heartbreak", "#lovehurts"})
+        self.assertIn(package["hashtags"][-2], {"#heartbreak", "#lovehurts"})
+        self.assertEqual(package["hashtags"][-1], "#shorts")
         self.assertIn(title_emojis(package["title"])[0], PAIN_EMOJIS)
         trace = package["generation_trace"]
         self.assertEqual(trace["final_tags"], package["tags"])
@@ -869,7 +894,7 @@ class TagVarietyTests(unittest.TestCase):
         self.assertLessEqual(len([name for name in names if seo.is_generic_tag(name)]), seo.MAX_GENERIC_TAGS, names)
         self.assertIn("moving on quotes", names)
         self.assertIn("past quotes", names)
-        self.assertEqual(seo.ai_short_hashtags(None, FUTURE)[-1], "#movingon")
+        self.assertEqual(seo.ai_short_hashtags(None, FUTURE)[-2], "#movingon")
 
     def test_verbs_are_not_subjects(self):
         themes = seo._subject_themes("It hurts so much, it really does. Love yourself first.")
@@ -1010,15 +1035,15 @@ class EmojiClusterAndNegationTests(unittest.TestCase):
                       "I live in my past because I have no future."):
             with self.subTest(quote=quote):
                 local = seo.quote_understanding(quote, {})
-                self.assertEqual(seo.ai_short_hashtags(None, quote)[-1], "#deepquotes")
+                self.assertEqual(seo.ai_short_hashtags(None, quote)[-2], "#deepquotes")
                 self.assertNotIn("moving on quotes", local["search_themes"])
                 self.assertFalse({"🌱", "🌿"} & set(seo.emoji_candidates(local, quote)))
                 heartbroken = seo.quote_understanding(quote, {"creative_direction": {"tone": "heartbroken"}})
-                self.assertEqual(seo.ai_short_hashtags({"ai_shorts": heartbroken}, quote)[-1], "#heartbreak")
+                self.assertEqual(seo.ai_short_hashtags({"ai_shorts": heartbroken}, quote)[-2], "#heartbreak")
                 self.assertNotIn("moving on quotes", heartbroken["search_themes"])
         # A past set against a future still reads as moving on.
         local = seo.quote_understanding(FUTURE, {})
-        self.assertEqual(seo.ai_short_hashtags(None, FUTURE)[-1], "#movingon")
+        self.assertEqual(seo.ai_short_hashtags(None, FUTURE)[-2], "#movingon")
         self.assertIn("moving on quotes", local["search_themes"])
         self.assertEqual(seo.emoji_candidates(local, FUTURE)[0], "🌱")
 

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import re
 import unicodedata
+from functools import lru_cache
 from typing import Any
 
 # Zero-width non-joiner and joiner (U+200C, U+200D) select conjunct forms
@@ -61,24 +62,51 @@ def strip_stray_joiners(text: str) -> str:
     return _STRAY_JOINERS_RE.sub("", text)
 
 
-def normalize_unicode(value: Any) -> str:
-    """Return stable printable Unicode without invisible control characters."""
+# ASCII control characters other than newline and tab: what the slow path drops from ASCII text.
+_ASCII_CONTROL_RE = re.compile(r"[\x00-\x08\x0b-\x1f\x7f]")
 
-    text = unicodedata.normalize("NFKC", str(value or ""))
+
+def _normalize_text(text: str) -> str:
+    # ASCII is already NFKC and has no joiners or format characters, so only
+    # control characters can change it: most English copy returns here.
+    if text.isascii():
+        return (_ASCII_CONTROL_RE.sub("", text) if _ASCII_CONTROL_RE.search(text) else text).strip()
+    text = unicodedata.normalize("NFKC", text)
     return "".join(
         char for char in text
         if char in "\n\t" or char in JOINERS or not unicodedata.category(char).startswith("C")
     ).strip()
 
 
+# The quality gate normalises the same script, brief fields and titles
+# hundreds of times in one call (57% of its time when measured). The result
+# depends on the text alone, so it is remembered. Bounded: 2,048 texts.
+_normalize_cached = lru_cache(maxsize=2048)(_normalize_text)
+
+
+def normalize_unicode(value: Any) -> str:
+    """Return stable printable Unicode without invisible control characters."""
+
+    if type(value) is str:
+        return _normalize_cached(value)
+    return _normalize_text(str(value or ""))
+
+
+@lru_cache(maxsize=2048)
+def _words_of(text: str, min_length: int) -> tuple[str, ...]:
+    return tuple(
+        token.casefold()
+        for token in _WORD_RE.findall(text)
+        if len(token.replace("_", "")) >= min_length
+    )
+
+
 def unicode_words(value: Any, *, min_length: int = 2) -> list[str]:
     """Casefolded words of at least `min_length` characters, from every script."""
 
-    return [
-        token.casefold()
-        for token in _WORD_RE.findall(normalize_unicode(value))
-        if len(token.replace("_", "")) >= min_length
-    ]
+    # The same script is split into words for every title of a package, so
+    # the split is remembered; each caller still gets a list of its own.
+    return list(_words_of(normalize_unicode(value), min_length))
 
 
 def word_spans(text: str) -> list[tuple[str, int, int]]:
@@ -91,3 +119,26 @@ def word_spans(text: str) -> list[tuple[str, int, int]]:
         (match.group(0).casefold(), match.start(), match.end())
         for match in _WORD_RE.finditer(text) if match.group(0).replace("_", "")
     ]
+
+
+# A hashtag runs to the next space or punctuation. \w would stop at a Tamil vowel sign.
+_HASHTAG_RE = re.compile(
+    r"(?<![\w&])#([^\s#.,;:!?()\[\]{}\"'<>|/\\@&=*\u2026\u201c\u201d\u2018\u2019\u2013\u2014\u2022]+)"
+)
+_LINK_RE = re.compile(r"(?:https?://|www\.)\S+", re.IGNORECASE)
+
+
+def written_hashtags(*texts: Any) -> list[str]:
+    """Every hashtag written in the texts, in order, repeats included, "#" kept.
+
+    A link's "#fragment" and a bare "#1" are not hashtags. This is the one
+    count behind YouTube's "more than 60 hashtags and all are ignored" rule:
+    the pre-upload gate and the public video check both use it, so a package
+    is never over the limit in one and under it in the other.
+    """
+
+    found: list[str] = []
+    for text in texts:
+        without_links = _LINK_RE.sub(" ", str(text or ""))
+        found.extend(f"#{tag}" for tag in _HASHTAG_RE.findall(without_links) if any(char.isalpha() for char in tag))
+    return found

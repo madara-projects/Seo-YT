@@ -1,14 +1,16 @@
-import { CheckCircle2, ClipboardCheck, Download, ListChecks } from "lucide-react";
+import { CheckCircle2, ClipboardCheck, Download, ListChecks, XCircle } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { CopyButton } from "@/components/common/CopyButton";
 import { EvidenceChip } from "@/components/common/EvidenceChip";
+import { FailedGateChip } from "@/components/common/FailedGateChip";
 import { Panel } from "@/components/common/Panel";
 import { EmptyState } from "@/components/common/States";
 import { cn } from "@/lib/utils";
 import { copyValue } from "@/lib/packages";
 import { CHECKLIST_ITEMS, type ChecklistKey, type ChecklistState } from "@/lib/creatorConstants";
-import type { PackageOption } from "@/api/types";
+import { CHECK_NAME, gateVerdict } from "@/lib/gate";
+import type { GenerationQuality, PackageOption } from "@/api/types";
 
 /** A progress ring; the count beside it is the accessible value. */
 function ProgressRing({ value, total }: { value: number; total: number }) {
@@ -43,11 +45,17 @@ function ProgressRing({ value, total }: { value: number; total: number }) {
 export function ChecklistStage({
   selected,
   checklist,
+  uploadChecklist,
+  quality,
   onToggle,
   onExport,
 }: {
   selected: PackageOption | null;
+  /** The run's verdict: a failed package is never called ready, however many boxes are ticked. */
+  quality?: GenerationQuality;
   checklist: ChecklistState;
+  /** The run's pre-upload checklist, carried in the copied package as notes. */
+  uploadChecklist?: unknown;
   onToggle: (key: ChecklistKey, checked: boolean) => void;
   onExport: () => void;
 }) {
@@ -64,6 +72,8 @@ export function ChecklistStage({
   const completed = CHECKLIST_ITEMS.filter((item) => checklist[item.key]).length;
   const total = CHECKLIST_ITEMS.length;
   const allDone = completed === total;
+  const failedGate = gateVerdict(quality) === "RED";
+  const StatusIcon = failedGate ? XCircle : CheckCircle2;
 
   return (
     <div className="space-y-5">
@@ -126,36 +136,50 @@ export function ChecklistStage({
           </ul>
 
           <div
+            data-testid="checklist-status"
+            data-state={failedGate ? "failed" : allDone ? "done" : "pending"}
             className={cn(
               "flex items-start gap-3 rounded-xl border p-4",
-              allDone
-                ? "border-tone-ok-border bg-tone-ok-bg"
-                : "border-tone-warn-border bg-tone-warn-bg",
+              failedGate
+                ? "border-tone-bad-border bg-tone-bad-bg"
+                : allDone
+                  ? "border-tone-ok-border bg-tone-ok-bg"
+                  : "border-tone-warn-border bg-tone-warn-bg",
             )}
           >
-            <CheckCircle2
-              className={cn("mt-0.5 size-4 shrink-0", allDone ? "text-tone-ok" : "text-tone-warn")}
+            <StatusIcon
+              className={cn(
+                "mt-0.5 size-4 shrink-0",
+                failedGate ? "text-tone-bad" : allDone ? "text-tone-ok" : "text-tone-warn",
+              )}
               aria-hidden="true"
             />
             <div>
               <p className="text-[0.8125rem] font-semibold text-foreground">
-                {allDone ? "Manual review completed" : "Manual review still required"}
+                {failedGate
+                  ? `This package failed the ${CHECK_NAME.toLowerCase()}`
+                  : allDone
+                    ? "Manual review completed"
+                    : "Manual review still required"}
               </p>
               <p className="mt-0.5 text-xs leading-relaxed text-muted-foreground">
-                {allDone
-                  ? "You can copy the package and publish manually in YouTube Studio. Performance is still not guaranteed."
-                  : "Confirm every item before using this package in YouTube Studio."}
+                {failedGate
+                  ? "It is not upload-ready, and ticking this list does not change that. Fix the notes from the check on the Package tab before copying it into YouTube Studio."
+                  : allDone
+                    ? "You can copy the package and publish manually in YouTube Studio. Nothing here predicts how the video will do."
+                    : "Confirm every item before using this package in YouTube Studio."}
               </p>
             </div>
           </div>
         </div>
       </Panel>
 
-      <div className="flex flex-wrap gap-2">
+      <div className="flex flex-wrap items-center gap-2">
+        <FailedGateChip quality={quality} />
         <CopyButton
-          value={copyValue(selected, "upload-package")}
+          value={copyValue(selected, "upload-package", uploadChecklist)}
           label="Copy selected upload package"
-          variant={allDone ? "gradient" : "default"}
+          variant={allDone && !failedGate ? "gradient" : "default"}
           size="default"
         />
         <Button variant="outline" onClick={onExport}>

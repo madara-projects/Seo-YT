@@ -418,7 +418,7 @@ class StartupTests(unittest.TestCase):
             new_path = Path(folder) / "new.db"
             migrations.prepare_database(str(new_path))
             fresh = self._schema(new_path)
-            self.assertEqual((fresh["user_version"], fresh["latest_migration"]), (13, (13, migrations._V13_DESCRIPTION)))
+            self.assertEqual((fresh["user_version"], fresh["latest_migration"]), (14, (14, migrations._V14_DESCRIPTION)))
             self.assertTrue({"youtube_quota_usage", "youtube_studio_tests", "ai_short_plans"} <= set(fresh["tables"]))
             self.assertIn("idx_studio_tests_run", fresh["tables"]["youtube_studio_tests"]["indexes"])
             self.assertIn("idx_ai_short_plans_run", fresh["tables"]["ai_short_plans"]["indexes"])
@@ -442,7 +442,7 @@ class StartupTests(unittest.TestCase):
             connection.commit()
             connection.close()
             result = migrations.prepare_database(str(v11_path))
-            self.assertEqual((result.old_version, result.new_version), (11, 13))
+            self.assertEqual((result.old_version, result.new_version), (11, 14))
             self.assertEqual(self._schema(v11_path), fresh)
 
             # From version 12: the step this release adds appends the snapshot
@@ -457,10 +457,29 @@ class StartupTests(unittest.TestCase):
             connection.commit()
             connection.close()
             result = migrations.prepare_database(str(v12_path))
-            self.assertEqual((result.old_version, result.new_version), (12, 13))
+            self.assertEqual((result.old_version, result.new_version), (12, 14))
             self.assertEqual(self._schema(v12_path)["tables"], fresh["tables"])
             snapshot_columns = [column[0] for column in fresh["tables"]["video_performance_snapshots"]["columns"]]
             self.assertEqual(snapshot_columns[-6:], [name for name, _ in migrations._V13_SNAPSHOT_COLUMNS])
+
+            # From version 13: the step this release adds appends the
+            # connection columns and creates the settings table.
+            self.assertIn("app_settings", fresh["tables"])
+            connection_columns = [column[0] for column in fresh["tables"]["youtube_channel_connection"]["columns"]]
+            self.assertEqual(connection_columns[-2:], [name for name, _ in migrations._V14_CONNECTION_COLUMNS])
+            v13_path = Path(folder) / "v13.db"
+            migrations.prepare_database(str(v13_path))
+            connection = sqlite3.connect(v13_path)
+            connection.execute("DROP TABLE app_settings")
+            for name, _ in reversed(migrations._V14_CONNECTION_COLUMNS):
+                connection.execute(f"ALTER TABLE youtube_channel_connection DROP COLUMN {name}")
+            connection.execute("DELETE FROM schema_migrations WHERE version = 14")
+            connection.execute("PRAGMA user_version = 13")
+            connection.commit()
+            connection.close()
+            result = migrations.prepare_database(str(v13_path))
+            self.assertEqual((result.old_version, result.new_version), (13, 14))
+            self.assertEqual(self._schema(v13_path)["tables"], fresh["tables"])
 
             # From version 0, the Phase 1 layout, through every step. A column
             # a step appends (owned_video_snapshots.channel_id) must sit where a
@@ -468,7 +487,7 @@ class StartupTests(unittest.TestCase):
             legacy_path = Path(folder) / "legacy.db"
             Phase1MigrationTests._create_v0_database(legacy_path)
             result = migrations.prepare_database(str(legacy_path), backup_before_migration=False)
-            self.assertEqual((result.old_version, result.new_version), (0, 13))
+            self.assertEqual((result.old_version, result.new_version), (0, 14))
             self.assertEqual(self._schema(legacy_path), fresh)
 
     def test_old_backups_are_pruned(self):

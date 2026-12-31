@@ -27,15 +27,20 @@ from difflib import SequenceMatcher
 from typing import Any, Iterable
 
 from win_engine.analysis.generation_quality import (
+    ESTABLISHED_QUOTE_HASHTAGS,
+    LIMITING_WARNING_CODES,
     description_prose,
     feeling_hashtag,
     has_unsupported_instructional_framing,
     quote_title_issues,
+    refresh_verdict_text,
     title_body,
     title_fluency_issues,
     title_similarity,
 )
 from win_engine.analysis.keyword_research import (
+    ai_short_tag_floor,
+    mark_tag_not_found,
     natural_tag_phrase,
     synchronize_tag_evidence,
 )
@@ -877,7 +882,11 @@ def with_reflection(description: str, quote: str, brief: dict[str, Any] | None =
 
 
 def ai_short_hashtags(brief: dict[str, Any] | None, quote: str) -> list[str]:
-    """#shorts, #quotes (#tamilquotes for a Tamil or Tanglish Short) and the hashtag of the quote's feeling.
+    """#quotes (#tamilquotes for a Tamil or Tanglish Short), the hashtag of the quote's feeling, then #shorts.
+
+    YouTube shows the first three hashtags by the title and does not need
+    #shorts to recognise a Short, so the two that name the video lead and
+    #shorts, the owner's habit, closes the list.
 
     The feeling hashtag is the planner's when it is valid and fits the tone;
     else the quote's own theme's, read from its words; else #heartbreak when
@@ -896,11 +905,16 @@ def ai_short_hashtags(brief: dict[str, Any] | None, quote: str) -> list[str]:
                or TONE_HASHTAGS.get(tone) or feeling_hashtag(quote) or "#deepquotes")
     if tone in _PAIN_READING and feeling in {"#love", "#heartbreak"}:
         # Love that hurts is followed as #lovehurts when viewers type it, else
-        # #heartbreak; #love is for a quote whose love does not hurt.
+        # #heartbreak; #love is for a quote whose love does not hurt. The gate
+        # keeps a hashtag that joins two words only when it is on its list of
+        # established quote hashtags (or typed joined), so #lovehurts is
+        # offered only when the gate would keep it: a hashtag offered and then
+        # dropped left the Short with #quotes alone.
         typed = {str(item) for item in ((reading.get("search_demand") or {}).get("validated_keywords") or [])}
-        feeling = "#lovehurts" if "love hurts quotes" in typed else "#heartbreak"
+        feeling = ("#lovehurts" if "love hurts quotes" in typed and "#lovehurts" in ESTABLISHED_QUOTE_HASHTAGS
+                   else "#heartbreak")
     niche = _NICHE_HASHTAGS.get(_LANGUAGE_NICHES.get(str(reading.get("language") or ""), ""), "#quotes")
-    return list(dict.fromkeys(["#shorts", niche, feeling]))
+    return list(dict.fromkeys([niche, feeling, "#shorts"]))
 
 
 def _accepted_planner_hashtag(reading: dict[str, Any]) -> str:
@@ -955,6 +969,8 @@ _RELATIONS: dict[str, tuple[int, str]] = {
     "quote_niche": (70, "Every topic word is the quote's, its reading's, or the quote niche's common vocabulary"),
 }
 UNRELATED = "unrelated_to_quote"
+# Asked, and YouTube's search suggestions had nothing close to it.
+NO_SUGGESTION = "no_youtube_search_suggestion"
 # Words that tie nothing: grammar, and the filler of a search ("best ... status").
 _RELATION_STOP = {
     "the", "and", "you", "your", "yours", "are", "was", "were", "for", "but", "not", "with", "that", "this", "they",
@@ -1171,10 +1187,17 @@ def verify_subject_tags(
     """Check the reading's search themes against YouTube search suggestions; keep the ones viewers type.
 
     Returns ``subject_tags`` (provenance rows, at most MAX_SUBJECT_TAGS),
-    ``search_demand`` (what was asked and answered) and ``tag_note`` (one
-    honest line for the package's warnings). Never raises: without
-    suggestions only the reading's phrases are kept, unverified, and the note
-    says so.
+    ``search_demand`` (what was asked and answered), ``rejected_themes`` (every
+    theme left out, with its reason) and ``tag_note`` (one honest line for the
+    package's warnings). Never raises: without suggestions only the reading's
+    phrases are kept, unverified, and the note says so.
+
+    A theme YouTube was asked about and had nothing for is left out, unless
+    fewer than three subject tags would remain: then the best of them are
+    kept, each marked not found (keyword_research.ai_short_tag_floor), as the
+    final tag check does on every other path. A quote whose themes all came
+    back empty used to ship ``yt`` and ``shorts`` alone, with the dropped
+    themes recorded nowhere.
     """
     planner = set(reading.get("planner_themes") or [])
     # The planner's themes and the language niche's ("tamil sad quotes") lead.
@@ -1261,14 +1284,39 @@ def verify_subject_tags(
             chosen.append(_tag_row(phrase, validated=False, rank=None, planner=phrase in planner,
                                    relation=relations[phrase]))
             names.append(phrase)
+    # Asked, and YouTube suggested nothing close. Kept only up to the floor of
+    # three subject tags, best first, and labelled; the rest are recorded as
+    # left out, with the reason.
+    not_found = [
+        phrase for phrase in candidates
+        if checked and phrase in asked and phrase in answered and phrase not in names
+        and demand_rank(phrase, index) is None
+    ]
+    not_found.sort(key=lambda item: (item not in priority, item in subject_only, is_generic_tag(item)))
+    taken_back = ai_short_tag_floor(names, [phrase for phrase in not_found if _distinct(phrase, names)])
+    for phrase in taken_back:
+        chosen.append(mark_tag_not_found(_tag_row(
+            phrase, validated=False, rank=None, planner=phrase in planner, relation=relations[phrase])))
+        names.append(phrase)
+    rejected.extend({"keyword": phrase, "reason": NO_SUGGESTION, "source": "ai_shorts_theme"}
+                    for phrase in not_found if phrase not in taken_back)
     typed = sum(1 for phrase, _ in validated if phrase in asked)
     if not candidates:
         note = "No search theme could be read from this quote, so no tag was checked against YouTube search suggestions."
     elif checked:
+        # What happened to the phrases YouTube had nothing for, as it happened.
+        if taken_back:
+            kept_note = (
+                f"{len(taken_back)} phrase{'' if len(taken_back) == 1 else 's'} YouTube suggested nothing for "
+                f"{'was' if len(taken_back) == 1 else 'were'} kept and labelled not found, so the Short has "
+                "three subject tags where it can; any other such phrase was left out."
+            )
+        else:
+            kept_note = "phrases YouTube suggested nothing for were left out."
         note = (
             f"Tags come from the quote's meaning and were checked against YouTube search suggestions "
-            f"(no API quota): {typed} of {len(asked)} phrases checked are typed by viewers; phrases nobody types "
-            "were dropped. Suggestions show what people type, not search volume."
+            f"(no API quota): {typed} of {len(asked)} phrases checked are typed by viewers; {kept_note} "
+            "Suggestions show what people type, not search volume."
         )
     elif status == "disabled":
         note = ("YouTube search-suggestion checks are turned off, so the tags come from the quote's meaning alone "
@@ -1348,7 +1396,7 @@ def flag_sparse_subject_tags(gate: dict[str, Any], tags: Iterable[str]) -> dict[
         return gate
     issue = {
         "code": "sparse_subject_tags", "field": "tags", "severity": "warning",
-        "message": (f"{len(subject)} subject tag(s) viewers search came through for this quote, {len(specific)} of "
+        "message": (f"This quote's package has {len(subject)} subject tag(s), {len(specific)} of "
                     f"them specific to its theme (a GREEN AI Short needs {MIN_GREEN_SUBJECT_TAGS}, with "
                     f"{MIN_GREEN_SPECIFIC_TAGS} specific); add a phrase viewers search for this quote's own theme "
                     "before uploading. Broad searches such as \"deep quotes\", and yt and shorts, do not count."),
@@ -1367,20 +1415,24 @@ def flag_sparse_subject_tags(gate: dict[str, Any], tags: Iterable[str]) -> dict[
 # Notes the shared gate makes that mean nothing for an AI Short's title: the
 # title is the quote, and "self respect quotes" never belongs in it.
 _TITLE_NOISE = {"primary_keyword_missing_from_title"}
-_LIMITING_GATE_WARNINGS = {"non_contextual_tags"}
+# Gate notes that keep a package from GREEN whatever else is dropped here:
+# the gate's own limiting codes, which include "the model review did not read
+# this copy" and "a thumbnail line was refused" (quality_refinement's
+# NEVER_GREEN_WARNINGS are among them).
+_LIMITING_GATE_WARNINGS = LIMITING_WARNING_CODES
 
 
 def finalize_gate(gate: dict[str, Any], title: str, tags: Iterable[str], quote: str) -> dict[str, Any]:
     """The shared gate's verdict, as it applies to an AI Short.
 
-    The exact quote may lead up to about 90 characters, so its length outside
-    the 30-70 band no longer downgrades the package; the keyword-placement
-    note is dropped; and a package without enough specific subject tags is
-    not GREEN (flag_sparse_subject_tags). Every other warning stands.
+    The keyword-placement note is dropped (the title is the quote, and no
+    search phrase belongs in it), and a package without enough specific
+    subject tags is not GREEN (flag_sparse_subject_tags). Every other warning
+    stands, and a verdict limited by an accuracy note (the model review did
+    not read the copy, a thumbnail line was refused) is never lifted. The
+    result's summary and sections are rewritten for the verdict it ends with.
     """
     removed = set(_TITLE_NOISE)
-    if is_exact_quote(title, quote) and len(title_body(title)) <= WHOLE_QUOTE_TITLE_CHARS:
-        removed.add("title_length_outside_band")
     result = dict(gate)
     quality = dict(result.get("final_seo_quality") or {})
     before = len(result.get("warnings") or []) + len(quality.get("warnings") or [])
@@ -1393,7 +1445,7 @@ def finalize_gate(gate: dict[str, Any], title: str, tags: Iterable[str], quote: 
     if dropped and result.get("verdict") == "YELLOW" and not still_limited and result.get("passed", True):
         result["verdict"] = quality["verdict"] = "GREEN"
     result["final_seo_quality"] = quality
-    return flag_sparse_subject_tags(result, tags)
+    return refresh_verdict_text(flag_sparse_subject_tags(result, tags))
 
 
 def sync_trace(trace: dict[str, Any], tags: Iterable[str], keyword_research: dict[str, Any]) -> None:

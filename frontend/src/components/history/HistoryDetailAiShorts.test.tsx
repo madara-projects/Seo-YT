@@ -265,7 +265,7 @@ describe("HistoryDetail for a Creator package", () => {
 
     expect(within(detail).getByText("Saved package")).toBeInTheDocument();
     expect(within(detail).getByText("Opportunity")).toBeInTheDocument();
-    expect(within(detail).getByText("Title quality")).toBeInTheDocument();
+    expect(within(detail).getByText("Title wording score")).toBeInTheDocument();
     expect(within(detail).getByText("Retention risk")).toBeInTheDocument();
     expect(within(detail).getByText("Creator-selected package")).toBeInTheDocument();
     expect(within(detail).getByText("Published-video learning")).toBeInTheDocument();

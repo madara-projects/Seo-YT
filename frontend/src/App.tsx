@@ -16,6 +16,7 @@ const ChannelPage = lazy(() => import("@/pages/Channel"));
 const IdeasPage = lazy(() => import("@/pages/Ideas"));
 const DemandPage = lazy(() => import("@/pages/Demand"));
 const AuditsPage = lazy(() => import("@/pages/Audits"));
+const VideoCheckPage = lazy(() => import("@/pages/VideoCheck"));
 const ExperimentsPage = lazy(() => import("@/pages/Experiments"));
 const WatchlistPage = lazy(() => import("@/pages/Watchlist"));
 const SettingsPage = lazy(() => import("@/pages/Settings"));
@@ -97,6 +98,7 @@ export function App() {
                     <Route path="/ideas" element={<IdeasPage />} />
                     <Route path="/demand" element={<DemandPage />} />
                     <Route path="/audits" element={<AuditsPage />} />
+                    <Route path="/video-check" element={<VideoCheckPage />} />
                     <Route path="/experiments" element={<ExperimentsPage />} />
                     <Route path="/watchlist" element={<WatchlistPage />} />
                     <Route path="/settings" element={<SettingsPage />} />

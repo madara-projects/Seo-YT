@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { LONG_TYPES, type FormatChoice } from "@/lib/creatorConstants";
+import { TARGET_CHANNEL_MAX, targetChannelValue } from "@/lib/targetChannel";
 
 /**
  * Creator form contract.
@@ -14,6 +15,8 @@ import { LONG_TYPES, type FormatChoice } from "@/lib/creatorConstants";
  * parity with the interface being replaced; wiring them in is a deliberate
  * product decision, not a migration detail. `format_choice` and `long_type`
  * are this form's own: they are turned into `video_format`, never sent.
+ * `target_channel_mode` is this form's own too: the request carries only
+ * `target_channel`, "" for the connected channel.
  */
 export const creatorFormSchema = z.object({
   script: z
@@ -53,6 +56,23 @@ export const creatorFormSchema = z.object({
   claim_restrictions: z.string().trim().max(1000, "Limited to 1,000 characters.").default(""),
   creator_intent: z.string().trim().max(500, "Limited to 500 characters.").default(""),
   content_constraints: z.string().trim().max(1000, "Limited to 1,000 characters.").default(""),
+  // The creator's own text for the channel package (see ChannelPackageCard).
+  title_ideas: z.string().trim().max(600, "Limited to 600 characters.").default(""),
+  tag_ideas: z.string().trim().max(600, "Limited to 600 characters.").default(""),
+  description_line: z.string().trim().max(300, "Limited to 300 characters.").default(""),
+  // People or things the package must not name, separated by commas: the app cannot know a twist unless told.
+  keep_back: z.string().trim().max(300, "Limited to 300 characters.").default(""),
+  description_facts: z.string().trim().max(1500, "Limited to 1,500 characters.").default(""),
+  sources: z.string().trim().max(2000, "Limited to 2,000 characters.").default(""),
+  credits: z.string().trim().max(2000, "Limited to 2,000 characters.").default(""),
+  uploads_per_day: z
+    .string()
+    .trim()
+    .default("")
+    .refine((value) => /^[0-6]?$/.test(value), { message: "Enter a whole number from 0 to 6." }),
+  // Which channel the video is for: the connected one, or another by name.
+  target_channel_mode: z.enum(["connected", "other"]).default("connected"),
+  target_channel: z.string().trim().max(TARGET_CHANNEL_MAX, `Limited to ${TARGET_CHANNEL_MAX} characters.`).default(""),
 });
 
 export type CreatorFormValues = z.infer<typeof creatorFormSchema>;
@@ -78,6 +98,16 @@ export const creatorFormDefaults: CreatorFormValues = {
   claim_restrictions: "",
   creator_intent: "",
   content_constraints: "",
+  title_ideas: "",
+  tag_ideas: "",
+  description_line: "",
+  keep_back: "",
+  description_facts: "",
+  sources: "",
+  credits: "",
+  uploads_per_day: "",
+  target_channel_mode: "connected",
+  target_channel: "",
 };
 
 /** Optional fields are only sent when filled, matching the legacy payload. */
@@ -96,7 +126,18 @@ const OPTIONAL_PAYLOAD_FIELDS = [
   "claim_restrictions",
   "creator_intent",
   "content_constraints",
+  "title_ideas",
+  "tag_ideas",
+  "description_line",
+  "keep_back",
+  "description_facts",
+  "sources",
+  "credits",
+  "uploads_per_day",
 ] as const;
+
+/** Typed as text in the form, but numbers to the backend. */
+const NUMBER_FIELDS = new Set<string>(["duration_seconds", "uploads_per_day"]);
 
 const LONG_TYPE_VALUES = new Set<string>(LONG_TYPES.map((type) => type.value));
 
@@ -121,6 +162,8 @@ export function toAnalyzePayload(values: CreatorFormValues): Record<string, unkn
     video_language: values.video_language || "english",
     language: values.language || "english",
     region: values.region || "global",
+    // Always sent: "" tells the backend the video is for the connected channel.
+    target_channel: targetChannelValue(values),
   };
   const videoFormat = videoFormatFor(values);
   if (videoFormat) payload.video_format = videoFormat;
@@ -128,8 +171,7 @@ export function toAnalyzePayload(values: CreatorFormValues): Record<string, unkn
   for (const field of OPTIONAL_PAYLOAD_FIELDS) {
     const value = values[field];
     if (!value) continue;
-    // The backend types this one as a number; everything else is a string.
-    payload[field] = field === "duration_seconds" ? Number(value) : value;
+    payload[field] = NUMBER_FIELDS.has(field) ? Number(value) : value;
   }
 
   return payload;

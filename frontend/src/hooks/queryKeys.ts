@@ -12,6 +12,8 @@ export const historyKeys = {
   summary: () => [...historyKeys.all, "summary"] as const,
   runs: () => [...historyKeys.all, "runs"] as const,
   run: (runId: number) => [...historyKeys.all, "run", runId] as const,
+  /** Every open package detail, whatever its id. */
+  runDetails: () => [...historyKeys.all, "run"] as const,
   published: () => [...historyKeys.all, "published"] as const,
   cohorts: () => [...historyKeys.all, "cohorts"] as const,
 };
@@ -21,6 +23,7 @@ export const systemKeys = {
   settings: ["system", "settings"] as const,
   cloudSync: ["system", "cloud-sync"] as const,
   channel: ["system", "channel"] as const,
+  descriptionFooter: ["system", "description-footer"] as const,
 };
 
 export const ideaKeys = {
@@ -55,6 +58,8 @@ export const aiShortsKeys = {
   all: ["ai-shorts"] as const,
   plans: () => [...aiShortsKeys.all, "plans"] as const,
   plan: (id: number) => [...aiShortsKeys.all, "plan", id] as const,
+  /** Every open plan, whatever its id. */
+  planDetails: () => [...aiShortsKeys.all, "plan"] as const,
 };
 
 export const watchKeys = {

@@ -15,7 +15,7 @@ from email.utils import parsedate_to_datetime
 from datetime import datetime, timezone
 from functools import lru_cache
 from types import MappingProxyType
-from typing import Any, Iterator, Mapping
+from typing import Any, Iterator, Mapping, NamedTuple
 
 import httpx
 from pydantic import ValidationError
@@ -42,8 +42,113 @@ _PURPOSE_HEALTH: dict[str, dict[str, object]] = {"package": _PROVIDER_HEALTH}
 # An attempt with less time left than the shortest timeout Settings allows
 # would be cut off mid-generation.
 _MIN_ATTEMPT_SECONDS = 5.0
-# Models that answered a thinkingConfig with HTTP 400 and then accepted the request without one.
-_THINKING_CONFIG_REJECTED: set[str] = set()
+# Optional request fields ("thinking", "schema", "sampling") a model answered
+# with HTTP 400 and then did without: later calls leave them out at once.
+_REFUSED_FIELDS: dict[str, set[str]] = {}
+
+THINKING_LEVELS = ("minimal", "low", "medium", "high", "xhigh")
+# Output room a request's thinking may use, by level. Thinking tokens count
+# against maxOutputTokens, so the cap is the caller's size for the JSON plus this.
+_LEVEL_HEADROOM = {"minimal": 512, "low": 2048, "medium": 4096, "high": 8192, "xhigh": 16384}
+# The thinkingBudget that stands in for a level on a family that only takes budgets.
+_LEVEL_BUDGET = {"minimal": 0, "low": 1024, "medium": 4096, "high": 8192, "xhigh": 16384}
+
+
+class ModelFamily(NamedTuple):
+    """What one model family accepts in generationConfig."""
+
+    prefix: str
+    # Whether temperature is sent.
+    sampling: bool
+    # thinkingConfig.thinkingLevel values the family takes, weakest first.
+    # Empty: the family only takes thinkingConfig.thinkingBudget.
+    levels: tuple[str, ...]
+    # The level it thinks at when no thinkingConfig is sent ("" = off or unknown).
+    default_level: str
+
+
+_LOW_TO_HIGH = ("low", "medium", "high")
+_MINIMAL_TO_HIGH = ("minimal", "low", "medium", "high")
+# The one place that says what each family accepts; the first matching prefix
+# wins, so the most specific rows come first. From Google's "thinking" and
+# "what's new in Gemini 3.6" pages and live requests on 24 Dec 2026:
+# - Gemini 3.5 Flash and later, and every Gemini 4 model (gemini-helium is
+#   one), ignore temperature, topP and topK today and "may return 400 for any
+#   custom value" later. They are sent none.
+# - A thinkingLevel the family does not list is HTTP 400, and so is
+#   thinkingLevel together with thinkingBudget. thinkingBudget alone was still
+#   accepted by gemini-3.5-flash-lite and gemini-helium.
+_MODEL_FAMILIES: tuple[ModelFamily, ...] = (
+    ModelFamily("gemini-helium", False, THINKING_LEVELS, "high"),
+    ModelFamily("gemini-4-carbon", False, _LOW_TO_HIGH, "medium"),
+    ModelFamily("gemini-4", False, ("low", "medium", "high", "xhigh"), "high"),
+    ModelFamily("gemini-3.8", False, _LOW_TO_HIGH, "medium"),
+    ModelFamily("gemini-3.7", False, _LOW_TO_HIGH, "medium"),
+    ModelFamily("gemini-3.6", False, _MINIMAL_TO_HIGH, "medium"),
+    ModelFamily("gemini-3.5", False, _MINIMAL_TO_HIGH, "minimal"),
+    ModelFamily("gemini-3.1-flash-lite", True, _MINIMAL_TO_HIGH, "minimal"),
+    ModelFamily("gemini-3.1-pro", True, _LOW_TO_HIGH, "high"),
+    ModelFamily("gemini-3-pro", True, ("low", "high"), "high"),
+    ModelFamily("gemini-3-flash", True, _MINIMAL_TO_HIGH, "high"),
+)
+# A Gemini name the table does not list is placed by its version number. A
+# newer numbered model, or a named one (as gemini-helium is), is treated like
+# the newest families, with the three levels all of them share.
+_NEWER_GEMINI = ModelFamily("gemini-", False, _LOW_TO_HIGH, "high")
+_GEMINI_3 = ModelFamily("gemini-3", True, _LOW_TO_HIGH, "high")
+# Gemini 2.5 and older take a thinking budget, not a level.
+_GEMINI_2 = ModelFamily("gemini-2", True, (), "medium")
+# Anything else (an older model, another provider's name behind a proxy): the
+# request this client has always sent, temperature and a thinking budget.
+_LEGACY_FAMILY = ModelFamily("", True, (), "")
+
+
+def model_capabilities(model: str) -> ModelFamily:
+    """The request fields ``model`` accepts (see _MODEL_FAMILIES)."""
+    name = _model_name(model).lower()
+    for family in _MODEL_FAMILIES:
+        if name.startswith(family.prefix):
+            return family
+    if not name.startswith("gemini-"):
+        return _LEGACY_FAMILY
+    version = re.match(r"gemini-(\d+)(?:\.(\d+))?", name)
+    if version is None:
+        return _NEWER_GEMINI  # a named model, as gemini-helium is
+    major, minor = int(version.group(1)), int(version.group(2) or 0)
+    if (major, minor) >= (3, 5):
+        return _NEWER_GEMINI
+    return _GEMINI_3 if major == 3 else _GEMINI_2 if major == 2 else _LEGACY_FAMILY
+
+
+def _thinking_level(value: object) -> str | None:
+    """A caller's or a setting's thinking level, or None when it names none."""
+    level = value.strip().lower() if isinstance(value, str) else ""
+    return level if level in THINKING_LEVELS else None
+
+
+def _nearest_level(level: str, levels: tuple[str, ...]) -> str:
+    """``level`` when the family takes it, otherwise the closest one it does take (the lower on a tie)."""
+    if level in levels:
+        return level
+    wanted = THINKING_LEVELS.index(level)
+    return min(levels, key=lambda item: (abs(THINKING_LEVELS.index(item) - wanted), THINKING_LEVELS.index(item)))
+
+
+def _thinking_request(family: ModelFamily, level: str | None, budget: int) -> tuple[dict[str, object] | None, int]:
+    """The thinkingConfig for one request and the output room its thinking may take.
+
+    Exactly one of thinkingLevel and thinkingBudget, never both: a caller's
+    level where it asked for one, otherwise the configured budget, otherwise
+    nothing (the model's own default).
+    """
+    if level:
+        if family.levels:
+            chosen = _nearest_level(level, family.levels)
+            return {"thinkingLevel": chosen}, _LEVEL_HEADROOM[chosen]
+        return {"thinkingBudget": _LEVEL_BUDGET[level]}, _LEVEL_BUDGET[level]
+    if budget >= 0:
+        return {"thinkingBudget": budget}, budget
+    return None, _LEVEL_HEADROOM.get(family.default_level, 0)
 
 
 def _gemini_settings() -> Settings:
@@ -94,6 +199,16 @@ def _get_fallback_model() -> str:
     return _model_name(_gemini_settings().gemini_fallback_model)
 
 
+def review_model() -> str | None:
+    """The model set aside for the review of the final copy; None means the writer's model."""
+    return _model_name(_gemini_settings().gemini_review_model) or None
+
+
+def review_thinking_level() -> str | None:
+    """The thinking level set for that review; None leaves the client's usual thinking setting."""
+    return _thinking_level(_gemini_settings().gemini_review_thinking_level)
+
+
 def is_available() -> bool:
     """A configured key is enough to attempt generation; errors stay non-fatal."""
     return bool(_get_key() and _get_model())
@@ -104,6 +219,7 @@ def diagnostics() -> dict[str, object]:
     return {
         "configured": is_available(),
         "model": _get_model() if is_available() else None,
+        "review_model": (review_model() or _get_model()) if is_available() else None,
         "provider_health": provider_health(),
         "research_provider_health": provider_health("research"),
     }
@@ -257,7 +373,7 @@ def reset_provider_health() -> None:
     with _HEALTH_LOCK:
         for health in _PURPOSE_HEALTH.values():
             health.update(_healthy())
-        _THINKING_CONFIG_REJECTED.clear()
+        _REFUSED_FIELDS.clear()
 
 
 def _record_provider_success(purpose: str) -> None:
@@ -302,6 +418,40 @@ def _error_details(response: httpx.Response) -> list[dict[str, Any]]:
         return []
     details = error.get("details") if isinstance(error, dict) else None
     return [item for item in details if isinstance(item, dict)] if isinstance(details, list) else []
+
+
+# An optional request field and the words a 400 uses for it. Checked in this order.
+_OPTIONAL_FIELD_WORDS = (
+    ("thinking", ("thinking",)),
+    ("schema", ("schema",)),
+    ("sampling", ("temperature", "top_p", "topp", "top_k", "topk", "sampling")),
+)
+
+
+def _refused_optional_field(response: httpx.Response, sent: set[str]) -> str | None:
+    """Which optional field of the request an HTTP 400 is about, if any.
+
+    The error's message names the field ("thinking level ... is not supported").
+    The message is only searched for those words; it is never logged or kept.
+    A 400 that names none of the fields sent falls back to the thinking field,
+    the one models have refused before, so a body that cannot be read is
+    handled as it always was.
+    """
+    try:
+        error = response.json().get("error")
+    except (AttributeError, TypeError, ValueError):
+        error = None
+    message = error.get("message") if isinstance(error, dict) else None
+    text = message.lower() if isinstance(message, str) else ""
+    for field, words in _OPTIONAL_FIELD_WORDS:
+        if field in sent and any(word in text for word in words):
+            return field
+    return "thinking" if "thinking" in sent else None
+
+
+def _token_count(usage: Any, name: str) -> int:
+    value = usage.get(name) if isinstance(usage, dict) else None
+    return value if isinstance(value, int) and not isinstance(value, bool) else 0
 
 
 def _daily_quota_exhausted(response: httpx.Response) -> bool:
@@ -354,6 +504,13 @@ def _block_reason(body: Any, finish_reason: str) -> str | None:
     return re.sub(r"[^A-Z_]", "", reason.upper())[:40] or None
 
 
+def _model_version(body: Any) -> str | None:
+    """The response's modelVersion as a short plain name, or None when it carries none."""
+    value = body.get("modelVersion") if isinstance(body, dict) else None
+    cleaned = re.sub(r"[^A-Za-z0-9._/-]", "", value)[:80] if isinstance(value, str) else ""
+    return cleaned or None
+
+
 def _backoff_delay(attempt: int, retry_after: float | None) -> float | None:
     """Seconds to wait before a retry, or None when the server asks for longer than allowed."""
     settings = _gemini_settings()
@@ -373,10 +530,14 @@ def generate_with_diagnostics(
     max_tokens: int = 1200,
     temperature: float = 0.7,
     purpose: str = "package",
+    thinking_level: str | None = None,
+    response_schema: dict | None = None,
+    model: str | None = None,
 ) -> tuple[str, dict[str, object]]:
     started = time.monotonic()
     text, diagnostic = _generate_with_diagnostics(
         prompt, system, max_tokens=max_tokens, temperature=temperature, purpose=purpose,
+        thinking_level=thinking_level, response_schema=response_schema, model=model,
     )
     # Internal retry limits reset per model; the public counter must not.
     diagnostic = {**diagnostic, "retries": max(0, int(diagnostic.get("attempts", 0)) - 1),
@@ -396,6 +557,9 @@ def _generate_with_diagnostics(
     max_tokens: int = 1200,
     temperature: float = 0.7,
     purpose: str = "package",
+    thinking_level: str | None = None,
+    response_schema: dict | None = None,
+    model: str | None = None,
 ) -> tuple[str, dict[str, object]]:
     """Return generated text and safe bounded-retry diagnostics.
 
@@ -403,6 +567,14 @@ def _generate_with_diagnostics(
     diagnostic is intentionally free of prompts, keys, and response bodies.
     ``purpose`` picks the circuit breaker: research side calls pass
     "research", so their failures never pause package writing.
+
+    ``model`` replaces the configured model for this call (the backup model
+    stays the configured one). ``thinking_level`` asks for that
+    thinkingConfig.thinkingLevel instead of the configured thinking budget.
+    ``response_schema`` is a JSON Schema the answer must follow
+    (generationConfig.responseJsonSchema); the caller still validates the
+    answer, because a model that refuses the field is asked again without it.
+    What is actually sent depends on the model (model_capabilities).
     """
     if not is_available():
         diagnostic = _configuration_diagnostic()
@@ -431,7 +603,7 @@ def _generate_with_diagnostics(
 
     settings = _gemini_settings()
     key = _get_key()
-    model = _get_model()
+    model = _model_name(model) or _get_model()
     fallback_model = _get_fallback_model()
     switched_model = False
     # The failure that sent this call to the backup model, with its HTTP status.
@@ -443,22 +615,47 @@ def _generate_with_diagnostics(
     timeout = settings.gemini_timeout_seconds
     ceiling = settings.gemini_output_token_ceiling
     thinking_budget = settings.gemini_thinking_budget
-    # Thinking tokens count against maxOutputTokens, so the budget comes on top of the caller's.
-    thinking_headroom = max(thinking_budget, 0)
-    # Models that rejected the thinkingConfig during this call.
-    thinking_refused: set[str] = set()
+    wanted_level = _thinking_level(thinking_level)
+    schema = response_schema if isinstance(response_schema, dict) and response_schema else None
+    # Optional fields each model refused (HTTP 400) during this call.
+    refused_now: dict[str, set[str]] = {}
+    # The cap after a truncated answer; until then each model gets its own (below).
+    widened_cap: int | None = None
+    # What the last request carried, for the trace.
+    thinking_sent = "default"
 
-    payload = {
+    payload: dict[str, Any] = {
         "systemInstruction": {"parts": [{"text": system}]} if system else None,
         "contents": [{"role": "user", "parts": [{"text": prompt}]}],
-        "generationConfig": {
-            "temperature": temperature,
-            "maxOutputTokens": min(max(max_tokens, 4096 if purpose == "research" else 256) + thinking_headroom, ceiling),
-            "responseMimeType": "application/json",
-        },
+        "generationConfig": {},
     }
     if payload["systemInstruction"] is None:
         del payload["systemInstruction"]
+
+    def generation_config() -> tuple[dict[str, Any], set[str]]:
+        """generationConfig for the current model, and which optional fields it carries."""
+        nonlocal thinking_sent
+        family = model_capabilities(model)
+        with _HEALTH_LOCK:
+            skip = set(_REFUSED_FIELDS.get(model, ())) | refused_now.get(model, set())
+        thinking, headroom = _thinking_request(family, wanted_level, thinking_budget)
+        # Thinking tokens count against maxOutputTokens, so their room comes on top of the caller's.
+        cap = min(max(max_tokens, 4096 if purpose == "research" else 256) + headroom, ceiling)
+        config: dict[str, Any] = {"maxOutputTokens": widened_cap or cap, "responseMimeType": "application/json"}
+        sent: set[str] = set()
+        if family.sampling and "sampling" not in skip:
+            config["temperature"] = temperature
+            sent.add("sampling")
+        if thinking is not None and "thinking" not in skip:
+            config["thinkingConfig"] = thinking
+            sent.add("thinking")
+        thinking_sent = ("default" if "thinkingConfig" not in config else
+                         f"level:{thinking['thinkingLevel']}" if "thinkingLevel" in thinking else
+                         f"budget:{thinking['thinkingBudget']}")
+        if schema is not None and "schema" not in skip:
+            config["responseJsonSchema"] = schema
+            sent.add("schema")
+        return config, sent
 
     transient_retries = settings.gemini_transient_retries
     rate_limit_retries = settings.gemini_rate_limit_retries
@@ -545,10 +742,7 @@ def _generate_with_diagnostics(
     while True:
         attempts += 1
         attempt_timeout = min(timeout, seconds_left())
-        if thinking_budget >= 0 and model not in _THINKING_CONFIG_REJECTED and model not in thinking_refused:
-            payload["generationConfig"]["thinkingConfig"] = {"thinkingBudget": thinking_budget}
-        else:
-            payload["generationConfig"].pop("thinkingConfig", None)
+        payload["generationConfig"], optional_sent = generation_config()
         try:
             response = httpx.post(
                 f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent",
@@ -574,14 +768,18 @@ def _generate_with_diagnostics(
                 assert diagnostic is not None
                 _LAST_DIAGNOSTIC.set(diagnostic)
                 return "", diagnostic
-            if (
-                response.status_code == 400 and "thinkingConfig" in payload["generationConfig"]
-                and seconds_left() >= _MIN_ATTEMPT_SECONDS
-            ):
-                # A model without thinking controls rejects the field; ask it once more without one.
-                logger.warning("Gemini model %s rejected the thinking budget; retrying without it.", model)
-                thinking_refused.add(model)
-                retry_reasons.append("thinking_config_rejected")
+            refused_field = (
+                _refused_optional_field(response, optional_sent)
+                if response.status_code == 400 and seconds_left() >= _MIN_ATTEMPT_SECONDS else None
+            )
+            if refused_field:
+                # A model that does not take an optional field (a thinking setting, a
+                # JSON schema, temperature) rejects the whole request. It is asked once
+                # more without that field; each field can be dropped only once per model.
+                logger.warning("Gemini model %s rejected the %s setting; retrying without it.", model, refused_field)
+                refused_now.setdefault(model, set()).add(refused_field)
+                retry_reasons.append(
+                    "thinking_config_rejected" if refused_field == "thinking" else f"{refused_field}_rejected")
                 continue
             if (
                 response.status_code == 404 and not switched_model and fallback_model and fallback_model != model
@@ -619,8 +817,9 @@ def _generate_with_diagnostics(
                 _LAST_DIAGNOSTIC.set(diagnostic)
                 return "", diagnostic
             response.raise_for_status()
-            if model in thinking_refused:
-                _THINKING_CONFIG_REJECTED.add(model)
+            if refused_now.get(model):
+                with _HEALTH_LOCK:
+                    _REFUSED_FIELDS.setdefault(model, set()).update(refused_now[model])
             try:
                 body = response.json()
             except (TypeError, ValueError):
@@ -633,8 +832,7 @@ def _generate_with_diagnostics(
             out_text = "".join(str(part.get("text") or "") for part in parts).strip()
             finish_reason = str(candidates[0].get("finishReason") or "").upper() if candidates else ""
             usage = body.get("usageMetadata") if isinstance(body, dict) else None
-            thoughts = usage.get("thoughtsTokenCount") if isinstance(usage, dict) else None
-            thoughts_tokens = thoughts if isinstance(thoughts, int) and not isinstance(thoughts, bool) else 0
+            thoughts_tokens = _token_count(usage, "thoughtsTokenCount")
             # A truncated candidate still carries text, so without this check the caller
             # receives half a JSON object labelled "success", fails to parse it, and the
             # run is misreported as "Gemini unavailable".
@@ -645,7 +843,7 @@ def _generate_with_diagnostics(
                 if widened > current_cap and retries < transient_retries and seconds_left() >= _MIN_ATTEMPT_SECONDS:
                     retries += 1
                     retry_reasons.append("output_token_limit")
-                    payload["generationConfig"]["maxOutputTokens"] = widened
+                    widened_cap = widened
                     logger.warning(
                         "Gemini truncated at %d output tokens; retrying %d/%d with %d.",
                         current_cap, retries, transient_retries, widened,
@@ -658,7 +856,7 @@ def _generate_with_diagnostics(
                     model = fallback_model
                     switched_model = True
                     retries = 0
-                    payload["generationConfig"]["maxOutputTokens"] = max(current_cap, ceiling)
+                    widened_cap = max(current_cap, ceiling)
                     continue
                 # Truncation follows from the prompt and the token budget, not
                 # from provider health, so it never counts toward the cooldown.
@@ -679,7 +877,13 @@ def _generate_with_diagnostics(
                               "retry_reasons": retry_reasons, "rate_limited_before_success": rate_limited,
                               "retry_after_seen": retry_after_seen, "failure_category": None,
                               "model": model, "backup_model_used": switched_model,
-                              "thoughts_tokens": thoughts_tokens}
+                              "thoughts_tokens": thoughts_tokens,
+                              # The exact version that answered: an alias or a rerouted
+                              # (retired) model name shows up here and nowhere else.
+                              "model_version": _model_version(body),
+                              "thinking": thinking_sent,
+                              "prompt_tokens": _token_count(usage, "promptTokenCount"),
+                              "output_tokens": _token_count(usage, "candidatesTokenCount")}
                 if primary_rejected_status is not None:
                     diagnostic["primary_model_http_status"] = primary_rejected_status
                 _LAST_DIAGNOSTIC.set(diagnostic)
@@ -735,9 +939,13 @@ def generate(
     max_tokens: int = 1200,
     temperature: float = 0.7,
     purpose: str = "package",
+    thinking_level: str | None = None,
+    response_schema: dict | None = None,
+    model: str | None = None,
 ) -> str:
     """Compatibility wrapper returning generated text only."""
     text, _ = generate_with_diagnostics(
         prompt, system, max_tokens=max_tokens, temperature=temperature, purpose=purpose,
+        thinking_level=thinking_level, response_schema=response_schema, model=model,
     )
     return text

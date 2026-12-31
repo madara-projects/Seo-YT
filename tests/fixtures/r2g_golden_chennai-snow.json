@@ -1,0 +1,172 @@
+{
+ "name": "chennai-snow",
+ "source": "Live run of 24 Dec 2026 on the running app (scratchpad/seoyt/live1) and the creator's spec.json.",
+ "kind": "what_if",
+ "target_channel": "Therla Bro",
+ "request": {
+  "video_format": "youtube_shorts",
+  "language": "english",
+  "video_language": "english",
+  "region": "india",
+  "title_style": "balanced",
+  "voice_over": "present",
+  "script": "Imagine leaving footprints in snow, on Marina Beach. A December night in Chennai usually gets down to around twenty-two degrees Celsius. In this version, the air gets cold enough for snow. The first flakes vanish on the warm road. Then they start sticking to car roofs. If the cold holds, even the sand starts turning white. Then the warmth returns. And your snowman on Marina Beach is just a carrot in the sand.",
+  "duration_seconds": 36,
+  "visual_requirements": "Japanese woodblock print animation",
+  "unique_angle": "Snow falls on Marina Beach, Chennai; it opens on a footprint in snow and ends on a carrot in the sand",
+  "target_audience": "people from Chennai and Tamil Nadu, and what if fans",
+  "viewer_promise": "See Marina Beach turn white for one Christmas",
+  "thumbnail_idea": "Snowman beside the Marina lighthouse: SNOW IN CHENNAI?",
+  "factual_claims": "Chennai's average December minimum is about 22 C (India Meteorological Department).",
+  "claim_restrictions": "The snow is imaginary. Never suggest it really snowed or is forecast.",
+  "content_constraints": "Fun tone, Christmas Day release."
+ },
+ "writer_answers": [
+  {
+   "title": "When snow turns the sand on Marina Beach white",
+   "variants": [
+    "When snow turns the sand on Marina Beach white",
+    "What happens when a snowman on Marina Beach melts away",
+    "Footprints in the snow on Marina Beach on a December night",
+    "What if you could leave footprints in the snow on Marina Beach?",
+    "Imagine a December night in Chennai cold enough for snow"
+   ],
+   "description": "Imagine leaving footprints in the snow on Marina Beach on a December night in Chennai.\n\nWhat if the air got cold enough for the sand to turn white?",
+   "tags": [
+    "chennai december",
+    "christmas in chennai",
+    "snow in chennai",
+    "weather in chennai",
+    "marina beach chennai"
+   ],
+   "hashtags": [
+    "#Chennai",
+    "#December"
+   ]
+  },
+  {
+   "title": "What if you could leave footprints in the snow on Marina Beach?",
+   "variants": [
+    "What if you could leave footprints in the snow on Marina Beach?",
+    "Imagine a December night in Chennai cold enough for snow",
+    "What if it snowed on Marina Beach in Chennai?",
+    "Imagine a snowman left on Marina Beach after a cold December night",
+    "What if a December night in Chennai got cold enough for snow to stick?"
+   ],
+   "description": "Imagine leaving footprints in the snow on Marina Beach on a December night in Chennai.\n\nWhat if the air got cold enough for the sand to turn white?",
+   "tags": [
+    "chennai december",
+    "christmas in chennai",
+    "snow in chennai",
+    "weather in chennai",
+    "marina beach chennai"
+   ],
+   "hashtags": [
+    "#Chennai",
+    "#December"
+   ]
+  }
+ ],
+ "live": {
+  "verdict": "GREEN",
+  "title": "What if you could leave footprints in the snow on Marina Beach?",
+  "title_variants": [
+   "What if you could leave footprints in the snow on Marina Beach?",
+   "Imagine a December night in Chennai cold enough for snow",
+   "What if it snowed on Marina Beach in Chennai?",
+   "Imagine a snowman left on Marina Beach after a cold December night",
+   "What if a December night in Chennai got cold enough for snow to stick?"
+  ],
+  "rejected_titles": [
+   {
+    "title": "When snow turns the sand on Marina Beach white",
+    "codes": [
+     "hypothetical_stated_as_fact"
+    ]
+   },
+   {
+    "title": "What happens when a snowman on Marina Beach melts away",
+    "codes": [
+     "hypothetical_stated_as_fact"
+    ]
+   },
+   {
+    "title": "Footprints in the snow on Marina Beach on a December night",
+    "codes": [
+     "hypothetical_stated_as_fact"
+    ]
+   }
+  ],
+  "description": "Imagine leaving footprints in the snow on Marina Beach on a December night in Chennai.\n\nWhat if the air got cold enough for the sand to turn white?\n\n#Chennai #December #shorts",
+  "tags": [
+   "chennai december",
+   "christmas in chennai",
+   "snow in chennai",
+   "weather in chennai",
+   "marina beach chennai",
+   "yt",
+   "shorts"
+  ],
+  "hashtags": [
+   "#Chennai",
+   "#December",
+   "#shorts"
+  ],
+  "thumbnail_texts": [
+   "SNOW IN CHENNAI?",
+   "IMAGINE A DECEMBER NIGHT",
+   "WHAT IF IT SNOWED",
+   "IMAGINE A SNOWMAN LEFT",
+   "WHAT IF A DECEMBER NIGHT"
+  ],
+  "accuracy_rejected": [
+   {
+    "kind": "title",
+    "text": "When snow turns the sand on Marina Beach white",
+    "code": "hypothetical_stated_as_fact"
+   },
+   {
+    "kind": "title",
+    "text": "What happens when a snowman on Marina Beach melts away",
+    "code": "hypothetical_stated_as_fact"
+   },
+   {
+    "kind": "title",
+    "text": "Footprints in the snow on Marina Beach on a December night",
+    "code": "hypothetical_stated_as_fact"
+   }
+  ]
+ },
+ "as_fact": {
+  "titles": [
+   "Snow in Chennai transforming Marina Beach for Christmas",
+   "It Snowed on Marina Beach Chennai Last Night"
+  ],
+  "description": "Snow in Chennai turns Marina Beach completely white for one unforgettable Christmas night."
+ },
+ "owner_final": {
+  "title": "What if it snowed in Chennai? Marina Beach turns white ❄️",
+  "other_titles": [
+   "What if it actually snowed on Marina Beach?",
+   "What if you could build a snowman on Marina Beach?"
+  ],
+  "description": "What if it snowed in Chennai for one Christmas? Imagine leaving footprints in the snow on Marina Beach before the warmth returns.\n\nThis is imagination, not news. A December night in Chennai usually gets down to about 22 °C (India Meteorological Department average).\n\n#shorts #chennai #marinabeach\n\nVoice made with Pocket TTS by Kyutai, CC BY 4.0 (https://creativecommons.org/licenses/by/4.0/), voice from the VCTK Corpus (University of Edinburgh), CC BY 4.0.",
+  "hashtags": [
+   "#shorts",
+   "#chennai",
+   "#marinabeach"
+  ],
+  "tags": [
+   "snow in chennai",
+   "chennai snow",
+   "snow in tamil nadu",
+   "marina beach",
+   "marina beach chennai",
+   "marina lighthouse",
+   "christmas in chennai",
+   "chennai december",
+   "yt",
+   "shorts"
+  ]
+ }
+}

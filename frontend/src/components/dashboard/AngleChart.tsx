@@ -10,10 +10,11 @@ import {
 } from "recharts";
 import { UnavailableNote } from "@/components/common/States";
 import { useRemPx } from "@/hooks/useRemPx";
+import { averageWordingScore } from "@/lib/dashboardFormat";
 import type { AngleEffectiveness } from "@/api/historyTypes";
 
 /**
- * Average title-quality score by content angle.
+ * Average title wording score by content angle.
  *
  * A horizontal bar: the job is comparing magnitude across named categories,
  * and angle names are variable-length text that reads better on the y-axis.
@@ -55,7 +56,7 @@ function ChartTooltip({
     <div className="rounded-xl border border-border bg-popover px-3 py-2 shadow-elevated">
       <p className="text-xs font-semibold text-popover-foreground">{row.contentAngle}</p>
       <p className="numeric mt-0.5 text-[0.6875rem] text-muted-foreground">
-        {row.score.toFixed(1)} / 10 average title quality
+        {row.score.toFixed(1)} / 10 average title wording score
       </p>
       <p className="text-[0.6875rem] text-muted-foreground">
         {row.runs} {row.runs === 1 ? "run" : "runs"}
@@ -64,13 +65,14 @@ function ChartTooltip({
   );
 }
 
-export function AngleChart({ data }: { data: AngleEffectiveness[] }) {
+export function AngleChart({ data, note }: { data: AngleEffectiveness[]; note?: string }) {
   const rem = useRemPx();
   const rows: Row[] = data
-    .filter((item) => typeof item.avg_title_score === "number")
-    .map((item) => ({
+    .map((item) => ({ item, score: averageWordingScore(item) }))
+    .filter((entry): entry is { item: AngleEffectiveness; score: number } => typeof entry.score === "number")
+    .map(({ item, score }) => ({
       contentAngle: String(item.content_angle ?? "Unknown"),
-      score: Number(item.avg_title_score),
+      score,
       runs: Number(item.run_count ?? 0),
     }))
     .sort((a, b) => b.score - a.score);
@@ -163,7 +165,7 @@ export function AngleChart({ data }: { data: AngleEffectiveness[] }) {
           <thead>
             <tr className="border-b border-border text-[0.6875rem] text-muted-foreground">
               <th scope="col" className="pb-1.5 font-medium">Content angle</th>
-              <th scope="col" className="pb-1.5 font-medium">Avg title quality</th>
+              <th scope="col" className="pb-1.5 font-medium">Avg title wording score</th>
               <th scope="col" className="pb-1.5 font-medium">Runs</th>
             </tr>
           </thead>
@@ -179,9 +181,10 @@ export function AngleChart({ data }: { data: AngleEffectiveness[] }) {
         </table>
       </details>
 
-      <p className="mt-3 text-xs leading-relaxed text-muted-foreground">
-        Average local title-quality heuristic per angle across your saved analyses. It reflects how
-        the generator scored the packaging, not how videos performed.
+      <p className="mt-3 text-xs leading-relaxed text-muted-foreground" data-testid="angle-ranking-note">
+        {/* The backend's own sentence on what this ranking is, when it sends one. */}
+        {note ||
+          "Average of the title wording heuristic per angle across your saved analyses. It reflects how the generator scored the wording, not how videos performed."}
       </p>
     </>
   );

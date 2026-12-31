@@ -4,7 +4,10 @@ import type {
   PackageOption,
   TitleThumbnailPackage,
 } from "@/api/types";
+import { plainCodeText } from "./gate";
+import { checklistText } from "./uploadChecklist";
 import { asArray, asObject, normalizeTitle } from "./utils";
+import { uploadDescriptionOf, type UploadDescription, type UploadDescriptionFields } from "./descriptionFooter";
 
 /**
  * Derivation of the comparable package options shown on the Compare stage.
@@ -17,15 +20,30 @@ import { asArray, asObject, normalizeTitle } from "./utils";
  *    returns title and thumbnail alternatives, not separate metadata bundles.
  *    Presenting them as independently generated bundles would overstate what
  *    the backend actually produced.
+ *  - what is copied as the description is the upload-ready text (the
+ *    description and the channel footer from Settings); the description on
+ *    its own stays what the quality checks saw.
  */
 
 const MAX_OPTIONS = 5;
 
+/** What an option carries beyond `PackageOption`: the description as it is copied. */
+export interface UploadReadyFields {
+  /** The description and the channel footer; the description alone when no footer is set. */
+  uploadDescription: string;
+  /** The footer appended, "" when none. */
+  descriptionFooter: string;
+  /** Set when the two together pass YouTube's limit, or the footer could not be read. */
+  uploadDescriptionWarning: string | null;
+}
+
+export type UploadReadyOption = PackageOption & UploadReadyFields;
+
 function selectedLanguagePackage(
   data: AnalyzeResponse,
   submitted: { language?: string; video_language?: string } = {},
-): Required<LanguagePackage> & { language: string } {
-  const multilang = (data.multilang ?? {}) as Record<string, LanguagePackage>;
+): Required<LanguagePackage> & { language: string; upload: UploadDescription } {
+  const multilang = (data.multilang ?? {}) as Record<string, LanguagePackage & UploadDescriptionFields>;
   const requested = String(submitted.language ?? "").toLowerCase();
   const resolved =
     requested === "auto" ? String(submitted.video_language ?? "english").toLowerCase() : requested;
@@ -33,12 +51,16 @@ function selectedLanguagePackage(
   const key = multilang[resolved]
     ? resolved
     : Object.keys(multilang).find((name) => multilang[name]?.title);
-  const pkg: LanguagePackage = key ? (multilang[key] ?? {}) : {};
+  const pkg: LanguagePackage & UploadDescriptionFields = key ? (multilang[key] ?? {}) : {};
+  // The footer keys come from whichever object the description came from:
+  // the top-level upload text was built for the top-level description only.
+  const upload = uploadDescriptionOf(pkg.description ? pkg : data);
 
   return {
     language: key || resolved || "english",
     title: pkg.title || data.title || "",
     description: pkg.description || data.description || "",
+    upload,
     tags: asArray<string>(pkg.tags).length ? asArray<string>(pkg.tags) : asArray<string>(data.tags),
     hashtags: asArray<string>(pkg.hashtags).length
       ? asArray<string>(pkg.hashtags)
@@ -60,17 +82,55 @@ function finiteScore(value: unknown): number | null {
   return null;
 }
 
-/** Title-quality score, or null when the backend did not score this title. */
+/** The newer name of a score when the backend sends it, else the older one. */
+function preferred(...values: unknown[]): number | null {
+  for (const value of values) {
+    const score = finiteScore(value);
+    if (score !== null) return score;
+  }
+  return null;
+}
+
+/**
+ * The title's wording score, or null when the backend did not score this
+ * title. A wording heuristic only: it measures nothing about clicks or views.
+ * Read from `title_wording_score` where the backend sends it, else from the
+ * older `score` / `title_quality_score`.
+ */
 export function titleScore(data: AnalyzeResponse, title: string): number | null {
-  const scored = asArray<{ title?: string; score?: number | null }>(data.title_optimization?.scored_variants);
+  const scored = asArray<{ title?: string; score?: number | null; title_wording_score?: number | null }>(
+    data.title_optimization?.scored_variants,
+  );
   const match = scored.find((item) => normalizeTitle(item?.title) === normalizeTitle(title));
-  const matched = finiteScore(match?.score);
+  const matched = preferred(match?.title_wording_score, match?.score);
   if (matched !== null) return matched;
 
   if (normalizeTitle(data.title) === normalizeTitle(title)) {
-    return finiteScore(data.ctr_prediction?.title_quality_score);
+    // `title_wording_score` is the same object as `ctr_prediction` under its
+    // newer name; an older build sent the bare number there.
+    const renamed = asObject(data.title_wording_score);
+    return preferred(
+      renamed.title_wording_score,
+      data.ctr_prediction?.title_wording_score,
+      data.title_wording_score,
+      renamed.title_quality_score,
+      data.ctr_prediction?.title_quality_score,
+    );
   }
   return null;
+}
+
+/**
+ * What the lead title's wording score is, in the backend's own words
+ * (`label_meaning`), or "" when it sent none. Never shown for a record that
+ * calls itself a prediction.
+ */
+export function wordingScoreMeaning(data: AnalyzeResponse | null | undefined): string {
+  for (const source of [asObject(data?.title_wording_score), asObject(data?.ctr_prediction)]) {
+    const meaning = typeof source.label_meaning === "string" ? source.label_meaning.trim() : "";
+    if (meaning && source.is_prediction !== true) return meaning;
+  }
+  return "";
 }
 
 type Candidate = TitleThumbnailPackage & { primary?: boolean; serverId?: string };
@@ -88,7 +148,7 @@ type Candidate = TitleThumbnailPackage & { primary?: boolean; serverId?: string 
 export function buildPackageOptions(
   data: AnalyzeResponse,
   submitted: { language?: string; video_language?: string } = {},
-): PackageOption[] {
+): UploadReadyOption[] {
   const base = selectedLanguagePackage(data, submitted);
   const brief = asObject(data.creator_brief);
   // Indexed over the raw list, as the server's own fallback IDs are.
@@ -106,7 +166,7 @@ export function buildPackageOptions(
 
   const generationLabel = data.generation_source === "gemini" ? "AI suggestion" : "Generated suggestion";
   const seen = new Set<string>();
-  const options: PackageOption[] = [];
+  const options: UploadReadyOption[] = [];
 
   for (const candidate of candidates) {
     const title = String(candidate.title ?? "").trim();
@@ -124,30 +184,36 @@ export function buildPackageOptions(
       primary: Boolean(candidate.primary) || key === normalizeTitle(base.title),
       title,
       description: base.description,
+      uploadDescription: base.upload.uploadDescription,
+      descriptionFooter: base.upload.footer,
+      uploadDescriptionWarning: base.upload.warning,
       // Shown and copied in the same cleaned form, so the count on screen is the count pasted.
       tags: cleanTags(base.tags),
       hashtags: cleanHashtags(base.hashtags),
       language: base.language,
       thumbnailText: String(candidate.thumbnail_text ?? "").trim(),
+      thumbnailSource: String(candidate.thumbnail_source ?? "").trim(),
+      thumbnailNote: String(candidate.thumbnail_note ?? "").trim(),
+      thumbnailConcern: thumbnailConcernOf(candidate.thumbnail_concern),
+      thumbnailTextReplaced: String(candidate.thumbnail_text_replaced ?? "").trim(),
       thumbnailVisual: String(candidate.thumbnail_visual ?? brief.thumbnail_idea ?? "").trim(),
       viewerPromise: String(candidate.viewer_promise ?? brief.viewer_promise ?? "").trim(),
-      whySuggested: String(
-        candidate.why_click ??
-          (candidate.primary
-            ? "This is the primary generated recommendation."
-            : "This is a generated title alternative for comparison."),
-      ).trim(),
+      // The backend says what the title does, or nothing: "" is shown as nothing, never as a stock sentence.
+      whySuggested: whatTitleDoes(candidate.why_click),
       approach: String(candidate.approach ?? "alternative").trim(),
-      packageIntent: String(candidate.package_intent ?? "Alternative").trim(),
-      bestFor: String(candidate.best_for ?? "Unavailable").trim(),
-      misleadingRisk: String(candidate.misleading_risk ?? "not evaluated").trim(),
+      // Both are "" when the backend did not say; the page then shows neither.
+      packageIntent: String(candidate.package_intent ?? "").trim(),
+      bestFor: String(candidate.best_for ?? "").trim(),
+      misleadingRisk: String(candidate.misleading_risk ?? "not checked").trim(),
+      misleadingRiskBasis: String(candidate.misleading_risk_basis ?? "").trim(),
+      gateIssues: asArray<unknown>(candidate.quality_gate?.issues)
+        .map((item) => (typeof item === "string" ? item.trim() : String(asObject(item).code ?? "").trim()))
+        .filter(Boolean),
       qualityStatus: String(candidate.quality_status ?? "not evaluated").trim(),
       titleQualityScore: titleScore(data, title),
       source: generationLabel,
-      mechanism: String(candidate.mechanism ?? candidate.approach ?? "direct topic framing"),
-      reason: String(
-        candidate.reason ?? candidate.why_click ?? "A source-supported generated alternative.",
-      ),
+      mechanism: String(candidate.mechanism ?? candidate.approach ?? "").trim(),
+      reason: String(candidate.reason ?? "").trim(),
     });
   }
 
@@ -228,26 +294,212 @@ export function hashtagsText(items: unknown): string {
   return cleanHashtags(items).join(" ");
 }
 
+/**
+ * An option's description as it is shown and copied. An option built before
+ * the footer existed (or by hand, as in a test) has only `description`, which
+ * is then copied as it always was.
+ */
+export function optionUploadDescription(option: PackageOption & Partial<UploadReadyFields>): UploadDescription {
+  return uploadDescriptionOf({
+    description: option.description,
+    upload_description: option.uploadDescription,
+    description_footer: option.descriptionFooter,
+    upload_description_warning: option.uploadDescriptionWarning,
+  });
+}
+
+/**
+ * The sentence older builds closed every `why_click` with: "The background
+ * (80s anime style animated Short) sets the mood." It says nothing about the
+ * title, so it is not shown.
+ */
+const WHY_CLICK_BOILERPLATE = /\s*The background \([^)]*\) sets the mood\.?/gi;
+
+/** What a title does, in the backend's words, without the stock closing sentence; "" when nothing is left. */
+export function whatTitleDoes(value: unknown): string {
+  return String(value ?? "").replace(WHY_CLICK_BOILERPLATE, "").replace(/\s+/g, " ").trim();
+}
+
+/** What the page says where a package has no thumbnail line to suggest. */
+export const NO_THUMBNAIL_LINE = "No thumbnail line suggested: write your own";
+
+/** The placeholder older builds shipped when a title had no usable line. Never a suggestion. */
+const PLACEHOLDER_THUMBNAIL_TEXT = "watch this";
+
+/**
+ * Where a package's thumbnail text came from, in words; "" when the backend
+ * did not say, and for "none" and the older "fallback", which are not a
+ * source of a line at all (see `thumbnailLineView`).
+ */
+export function thumbnailSourceLabel(source: string | undefined): string {
+  switch (String(source ?? "").trim().toLowerCase()) {
+    case "creator_direction":
+      return "from your thumbnail direction";
+    case "writer":
+      return "written for this title";
+    case "title":
+      return "from the title";
+    default:
+      return "";
+  }
+}
+
+/** `thumbnail_concern` as the page reads it; null unless the backend sent one. */
+export function thumbnailConcernOf(value: unknown): PackageOption["thumbnailConcern"] {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  const raw = value as Record<string, unknown>;
+  const clean = (item: unknown) => (typeof item === "string" ? item.replace(/\s+/g, " ").trim() : "");
+  return { code: clean(raw.code), reason: clean(raw.reason).replace(/[\s.]+$/, ""), foundBy: clean(raw.found_by) };
+}
+
+/** How the backend's own `thumbnail_note` opens when it already states the concern. */
+const CREATOR_LINE_OPENING = "you wrote this line";
+
+/**
+ * What to say beside a thumbnail line the creator wrote and the check raised
+ * a concern about. The line itself is always shown: it is the creator's, and
+ * the decision is theirs.
+ *
+ * `text` is the sentence to show: the backend's own note when it already says
+ * so (`fromNote`, so it is not printed twice), else one built from the
+ * concern's reason. "" when the package carries no concern.
+ */
+export function creatorThumbnailConcern(
+  option: Pick<PackageOption, "thumbnailConcern" | "thumbnailNote">,
+): { text: string; fromNote: boolean } {
+  const concern = option.thumbnailConcern;
+  if (!concern) return { text: "", fromNote: false };
+  const note = String(option.thumbnailNote ?? "").trim();
+  if (note.toLowerCase().startsWith(CREATOR_LINE_OPENING)) return { text: note, fromNote: true };
+  const said = concern.reason ? `The check raised a concern: ${concern.reason}.` : "The check raised a concern about it.";
+  return { text: `You wrote this line. ${said} It is your call.`, fromNote: false };
+}
+
+export interface ThumbnailLineView {
+  /** The suggested line; "" when there is none to suggest. */
+  text: string;
+  /** False when the backend suggested no line, or sent only a placeholder. */
+  suggested: boolean;
+  /** "from the title" and the like; "" without a suggestion or a stated source. */
+  sourceLabel: string;
+  /** What to print in place of a line when there is none. */
+  emptyLabel: string;
+}
+
+/**
+ * A package's thumbnail line as it may be shown. The backend sends "" with
+ * source "none" when nothing short and complete could be said; an older run
+ * may carry the placeholder "WATCH THIS" or source "fallback". None of those
+ * is drawn as a suggestion: the page says no line was suggested, with the
+ * backend's own note beside it.
+ */
+export function thumbnailLineView(option: Pick<PackageOption, "thumbnailText" | "thumbnailSource">): ThumbnailLineView {
+  const text = String(option.thumbnailText ?? "").trim();
+  const source = String(option.thumbnailSource ?? "").trim().toLowerCase();
+  const placeholder = text.replace(/[\s.!]+$/g, "").toLowerCase() === PLACEHOLDER_THUMBNAIL_TEXT;
+  const suggested = Boolean(text) && source !== "none" && source !== "fallback" && !placeholder;
+  return {
+    text: suggested ? text : "",
+    suggested,
+    sourceLabel: suggested ? thumbnailSourceLabel(source) : "",
+    emptyLabel: NO_THUMBNAIL_LINE,
+  };
+}
+
+export type RiskLevel = "high" | "low" | "unchecked";
+
+export interface MisleadingRiskView {
+  level: RiskLevel;
+  tone: "bad" | "info" | "neutral";
+  /** The whole line shown on the card. */
+  text: string;
+}
+
+/** What each basis the backend sends means, as the end of "…checked by". */
+const RISK_BASIS: Record<string, string> = {
+  "model review": "the model review",
+  "rules and model review": "the fixed rules and the model review",
+  rules: "the fixed rules",
+};
+
+/** Titles the accuracy check failed for their meaning, in plain words; other codes are left to the verdict panel. */
+function riskReasons(codes: readonly string[] | undefined): string {
+  return [...new Set((codes ?? []).map((code) => plainCodeText(code)).filter(Boolean))].join(" ");
+}
+
+/**
+ * The misleading-risk line of one package option.
+ *
+ * "high" is a warning with why. "low" is said only together with what it
+ * rests on (the model review read the title); a "low" that names no basis
+ * comes from an older run, where it meant only that the title passed rules
+ * that never read meaning, so it is shown as not checked. "not checked" and
+ * any value this build does not know are neutral, never a pass.
+ */
+export function misleadingRiskView(option: Pick<PackageOption, "misleadingRisk" | "misleadingRiskBasis" | "gateIssues">): MisleadingRiskView {
+  const risk = option.misleadingRisk.trim().toLowerCase();
+  const basis = String(option.misleadingRiskBasis ?? "").trim();
+  const by = RISK_BASIS[basis.toLowerCase()] ?? "";
+  if (risk === "high") {
+    // The reason is what matters here. Who found it is left out: the backend's
+    // basis names the model review for a title the fixed rules refused.
+    const reasons = riskReasons(option.gateIssues);
+    return {
+      level: "high",
+      tone: "bad",
+      text: `Misleading risk: high. ${reasons || "The accuracy check found this title says something your script does not."} Rewrite or avoid this title.`,
+    };
+  }
+  if (risk === "low" && basis) {
+    return {
+      level: "low",
+      tone: "info",
+      text: `Misleading risk: low. ${
+        by ? `Checked by ${by}, which found no mismatch with your script.` : `Basis: ${basis}.`
+      } It is still worth reading against your script yourself.`,
+    };
+  }
+  const why =
+    risk === "low"
+      ? "This older run only checked the format, not the meaning."
+      : /^rules only/i.test(basis)
+        ? "Only the fixed rules ran; the meaning was not reviewed against your script."
+        : !basis || /^no check ran$/i.test(basis)
+          ? "No check ran on this title."
+          : `Basis: ${basis}.`;
+  return { level: "unchecked", tone: "neutral", text: `Misleading risk: not checked. ${why} Read it against your script before using it.` };
+}
+
 /** Plain-text bundle for pasting into YouTube Studio. */
-function uploadPackageText(option: PackageOption): string {
+function uploadPackageText(option: PackageOption & Partial<UploadReadyFields>, checklist?: unknown): string {
   return uploadBundleText({
     title: option.title,
-    description: option.description,
+    description: optionUploadDescription(option).uploadDescription,
     tags: option.tags,
     hashtags: option.hashtags,
+    checklist,
   });
 }
 
 /**
  * The same bundle built from loose fields, for a saved History record where
- * there is no `PackageOption` — only the stored package dict.
+ * there is no `PackageOption` — only the stored package dict. Pass the
+ * upload-ready description (`uploadDescriptionOf(pkg).uploadDescription`),
+ * so the bundle carries the channel footer like every other copy.
+ *
+ * `checklist` is the run's pre-upload checklist (`upload_checklist`). When
+ * the run has one it closes the bundle, so upload notes made from this copy
+ * carry what still has to be set in YouTube Studio (the AI-use answer, made
+ * for kids, captions…). A run without one copies exactly as before.
  */
 export function uploadBundleText(fields: {
   title?: string;
   description?: string;
   tags?: string[];
   hashtags?: string[];
+  checklist?: unknown;
 }): string {
+  const checklist = checklistText(fields.checklist);
   return [
     "TITLE",
     fields.title ?? "",
@@ -260,16 +512,24 @@ export function uploadBundleText(fields: {
     "",
     "HASHTAGS",
     hashtagsText(fields.hashtags),
+    ...(checklist ? ["", "BEFORE YOU UPLOAD (notes, not for pasting into YouTube)", checklist] : []),
   ].join("\n");
 }
 
 export type CopyField = "title" | "description" | "tags" | "hashtags" | "upload-package";
 
-export function copyValue(option: PackageOption | null, field: CopyField): string {
+export function copyValue(
+  option: (PackageOption & Partial<UploadReadyFields>) | null,
+  field: CopyField,
+  /** The run's `upload_checklist`, added to the whole-package copy only. */
+  checklist?: unknown,
+): string {
   if (!option) return "";
   if (field === "tags") return tagsText(option.tags);
   if (field === "hashtags") return hashtagsText(option.hashtags);
-  if (field === "upload-package") return uploadPackageText(option);
+  if (field === "upload-package") return uploadPackageText(option, checklist);
+  // The footer is pasted with the description: it is where the music credit lives.
+  if (field === "description") return optionUploadDescription(option).uploadDescription;
   return String(option[field] ?? "");
 }
 

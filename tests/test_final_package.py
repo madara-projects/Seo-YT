@@ -378,7 +378,10 @@ class PackageLabelTests(unittest.TestCase):
         packages = build_title_thumbnail_packages(rows, {}, validated=True)
         labels = [(item["quality_status"], item["misleading_risk"]) for item in packages]
         self.assertEqual(labels, [
-            ("approved", "low"), ("rejected", "high"), ("rejected", "low"), ("not evaluated", "not evaluated"),
+            # "low" is said only once a model review has read the title against
+            # the script; rules alone do not read meaning.
+            ("approved", "not checked"), ("rejected", "high"), ("rejected", "not checked"),
+            ("not evaluated", "not checked"),
         ])
         self.assertEqual(packages[1]["quality_gate"]["issues"], ["unsupported_context"])
 
@@ -386,7 +389,7 @@ class PackageLabelTests(unittest.TestCase):
         packages = build_title_thumbnail_packages(
             [{"title": "How to Make Cold Brew Coffee With a Mason Jar"}], {"content": COLD_BREW},
         )
-        self.assertEqual((packages[0]["quality_status"], packages[0]["misleading_risk"]), ("approved", "low"))
+        self.assertEqual((packages[0]["quality_status"], packages[0]["misleading_risk"]), ("approved", "not checked"))
 
 
 class YouTubeSafeCopyTests(unittest.TestCase):
@@ -408,18 +411,24 @@ class YouTubeSafeCopyTests(unittest.TestCase):
         packages = build_title_thumbnail_packages(
             [{"title": "இந்த வீடியோவில் வீட்டிலேயே சுலபமாக செட்டிநாடு பிரியாணி"}], {}, validated=True,
             focus_phrases=["இந்த வீடியோவில் வீட்டிலேயே", "வீட்டிலேயே சுலபமாக செட்டிநாடு"])
-        self.assertEqual(packages[0]["thumbnail_text"], "வீட்டிலேயே சுலபமாக செட்டிநாடு")
+        # Round 2 (plan 8.3): a tag is never the thumbnail line, and a title that narrates
+        # ("in this video ...") lends no clause, so no line is suggested.
+        self.assertEqual((packages[0]["thumbnail_text"], packages[0]["thumbnail_source"]), ("", "none"))
 
     def test_no_delivered_title_carries_characters_youtube_rejects(self):
-        from win_engine.analysis.generation_quality import apply_quality_gate
+        from win_engine.generation.quality_refinement import refine_package as real_refine
 
-        # Whatever produced the titles, the final step makes them uploadable.
-        def with_brackets(package, gate):
-            gated = apply_quality_gate(package, gate)
-            return {**gated, "title": f"{gated['title']} <3", "variants": [f"{t} -> now" for t in gated["variants"]]}
+        # Whatever produced the titles, they are made uploadable before the final gate judges them,
+        # so the copy that is judged is the copy that ships (the gate refuses "<" and ">" itself).
+        def with_brackets(package, **options):
+            refined, trace = real_refine(package, **options)
+            # No digit in the suffix: "<3" would add a number the script does not give, and the gate
+            # would rightly refuse the title for that.
+            return {**refined, "title": f"{refined['title']} <>",
+                    "variants": [f"{refined['title']} <>", *(f"{t} ->" for t in refined["variants"][1:])]}, trace
 
         store = HistoryStore(":memory:")
-        with patch("win_engine.generation.seo_generator.apply_quality_gate", side_effect=with_brackets):
+        with patch("win_engine.generation.seo_generator.refine_package", side_effect=with_brackets):
             response, _ = _run(_research(store), _writer_package(REPAIRED_TITLE), available=False)
         options = response["title_optimization"]
         titles = [response["title"], *response["title_variants"], options["best_title"],
@@ -427,7 +436,8 @@ class YouTubeSafeCopyTests(unittest.TestCase):
                   *(item["title"] for item in response["title_thumbnail_packages"]),
                   *(text for package in response["multilang"].values() for text in [package["title"], *package["variants"]])]
         self.assertFalse([title for title in titles if "<" in title or ">" in title])
-        self.assertTrue(response["title"].endswith("‹3"))
+        self.assertTrue(response["title"].endswith("‹›"))
+        self.assertNotIn("invalid_title_characters", str(response["generation_quality"]))
         self.assertEqual(store.history_run(response["history_run_id"])["title"], response["title"])
 
 
@@ -454,12 +464,15 @@ class IndicSubjectTests(unittest.TestCase):
         self.assertEqual(story["title_thumbnail_packages"][0]["thumbnail_text"], "यह भी गुजर जाएगा")
 
     def test_thumbnail_text_never_joins_words_the_title_keeps_apart(self):
+        # Round 2 (plan 8.3): in a script whose grammar is not read, only a whole part of the title
+        # (six words at most) is a line; its first four words ("मोबाइल वीडियो एडिटिंग कैसे", cut before
+        # the verb) no longer are, and a longer title has no line.
         expected = {
             "यह भी गुजर जाएगा | राजा और फकीर की कहानी": "यह भी गुजर जाएगा",
-            "मोबाइल वीडियो एडिटिंग कैसे करें": "मोबाइल वीडियो एडिटिंग कैसे",
-            "நீ இல்லாத இந்த இரவு மிகவும் நீளமாக இருக்கிறது": "நீ இல்லாத இந்த இரவு",
-            # Narration in the middle is left out, not closed over.
-            "चिकन बिरयानी इस वीडियो में आसान तरीका": "चिकन बिरयानी",
+            "मोबाइल वीडियो एडिटिंग कैसे करें": "मोबाइल वीडियो एडिटिंग कैसे करें",
+            "நீ இல்லாத இந்த இரவு மிகவும் நீளமாக இருக்கிறது": "",
+            # Narration in the middle is never closed over.
+            "चिकन बिरयानी इस वीडियो में आसान तरीका": "",
         }
         for title, text in expected.items():
             with self.subTest(title=title):

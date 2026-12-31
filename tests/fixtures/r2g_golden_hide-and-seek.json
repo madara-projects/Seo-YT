@@ -1,0 +1,140 @@
+{
+ "name": "hide-and-seek",
+ "source": "Live run of 24 Dec 2026 on the running app (scratchpad/seoyt/live1) and the creator's spec.json.",
+ "kind": "quote",
+ "target_channel": "",
+ "request": {
+  "video_format": "youtube_shorts",
+  "language": "english",
+  "video_language": "english",
+  "region": "global",
+  "title_style": "balanced",
+  "voice_over": "present",
+  "script": "I always hid in the same cupboard. You thought I was terrible at hide and seek. I left the door open a little. I liked how happy you sounded when you found me. I opened it again today. For a second, I almost said, I'm here. You didn't lose me. You just stopped looking for me.",
+  "duration_seconds": 29,
+  "visual_requirements": "80s anime style animated Short",
+  "unique_angle": "As a boy he left the cupboard door open so his friend could find him; years later he opens the same cupboard and nobody is looking",
+  "target_audience": "people who lost a close childhood friend by growing apart",
+  "viewer_promise": "Feel understood if a friend slowly stopped looking for you",
+  "thumbnail_idea": "A strip of light on his crying face: NOBODY CAME LOOKING",
+  "content_constraints": "Use the quote word for word. Keep it sad and honest. No advice, no self-help promises, no claims about results.",
+  "exact_quote": "You didn't lose me. You just stopped looking for me.",
+  "on_screen_text": "You didn't lose me. You just stopped looking for me."
+ },
+ "writer_answers": [
+  {
+   "title": "Did they lose me, or did they just stop looking?",
+   "variants": [
+    "Did they lose me, or did they just stop looking?",
+    "You didn't lose me. You just stopped looking for me.",
+    "When a childhood friend stops searching for you.",
+    "If you grew apart from the person who used to find you.",
+    "The quiet distance of a childhood friendship fading away."
+   ],
+   "description": "You didn't lose me. You just stopped looking for me.\n\nWhen a childhood friendship slowly fades and they stop searching.",
+   "tags": [
+    "childhood friend quotes",
+    "growing apart from friends",
+    "losing a childhood friend"
+   ],
+   "hashtags": [
+    "#quotes",
+    "#friendship"
+   ]
+  },
+  {
+   "title": "You didn't lose me. You just stopped looking for me.",
+   "variants": [
+    "You didn't lose me. You just stopped looking for me.",
+    "When a childhood friend stops searching for you.",
+    "If you grew apart from the person who used to find you.",
+    "The quiet distance of a childhood friendship fading away."
+   ],
+   "description": "You didn't lose me. You just stopped looking for me.\n\nWhen a childhood friendship slowly fades and they stop searching.",
+   "tags": [
+    "childhood friend quotes",
+    "growing apart from friends",
+    "losing a childhood friend"
+   ],
+   "hashtags": [
+    "#quotes",
+    "#friendship"
+   ]
+  }
+ ],
+ "live": {
+  "verdict": "GREEN",
+  "title": "You didn't lose me. You just stopped looking for me.",
+  "title_variants": [
+   "You didn't lose me. You just stopped looking for me.",
+   "When a childhood friend stops searching for you.",
+   "If you grew apart from the person who used to find you.",
+   "The quiet distance of a childhood friendship fading away."
+  ],
+  "rejected_titles": [
+   {
+    "title": "Did they lose me, or did they just stop looking?",
+    "codes": [
+     "reversed_quote_meaning",
+     "keyword_stuffed_title"
+    ]
+   }
+  ],
+  "description": "You didn't lose me. You just stopped looking for me.\n\nWhen a childhood friendship slowly fades and they stop searching.\n\n#quotes #friendship #shorts",
+  "tags": [
+   "childhood friend quotes",
+   "growing apart from friends",
+   "losing a childhood friend",
+   "yt",
+   "shorts"
+  ],
+  "hashtags": [
+   "#quotes",
+   "#friendship",
+   "#shorts"
+  ],
+  "thumbnail_texts": [
+   "NOBODY CAME LOOKING",
+   "CHILDHOOD FRIEND STOPS SEARCHING",
+   "GREW APART",
+   "CHILDHOOD FRIENDSHIP FADING AWAY"
+  ],
+  "accuracy_rejected": [
+   {
+    "kind": "title",
+    "text": "Did they lose me, or did they just stop looking?",
+    "code": "reversed_quote_meaning"
+   }
+  ]
+ },
+ "as_fact": {
+  "titles": [],
+  "description": ""
+ },
+ "owner_final": {
+  "title": "You didn't lose me. You just stopped looking for me. 💔",
+  "other_titles": [
+   "The day you realize nobody is looking for you anymore",
+   "The quiet grief of growing apart from a friend"
+  ],
+  "description": "You didn't lose me. You just stopped looking for me.\n\nFor the friend who used to come and find you.\n\n#shorts #quotes #friendship\n\nPiano: \"Salamander Grand Piano V3\" by Alexander Holm, CC BY 3.0 (https://creativecommons.org/licenses/by/3.0/).\nVoice made with Pocket TTS by Kyutai, CC BY 4.0 (https://creativecommons.org/licenses/by/4.0/), voices from the VCTK Corpus (University of Edinburgh), CC BY 4.0.",
+  "hashtags": [
+   "#shorts",
+   "#quotes",
+   "#friendship"
+  ],
+  "tags": [
+   "growing apart from friends",
+   "losing a childhood friend",
+   "childhood friend quotes",
+   "childhood friends",
+   "lost friendship",
+   "friendship breakup",
+   "sad friendship quotes",
+   "missing old friends",
+   "sad quotes",
+   "yt",
+   "shorts"
+  ]
+ }
+}

@@ -1,13 +1,21 @@
 import { useId } from "react";
-import { AlertTriangle, FileText, Hash, Package, ShieldCheck, Tag, Type, XCircle } from "lucide-react";
+import { FileText, Hash, Package, Tag, Type } from "lucide-react";
 import { Badge } from "@/components/common/Badge";
 import { CopyButton } from "@/components/common/CopyButton";
-import { EvidenceChip } from "@/components/common/EvidenceChip";
+import { DescriptionFallbackNote } from "@/components/common/DescriptionFallbackNote";
+import { AccuracyCheck } from "@/components/common/AccuracyCheck";
+import { FailedGateChip } from "@/components/common/FailedGateChip";
+import { gateVerdict } from "@/lib/gate";
 import { Panel } from "@/components/common/Panel";
+import { TagChips, TagLengthBadge } from "@/components/common/TagChips";
 import { UnavailableNote } from "@/components/common/States";
-import { qualityNotes, titleOptions, verdictChip, verdictSummary } from "@/lib/aiShortsFormat";
+import { titleOptions } from "@/lib/aiShortsFormat";
 import { cleanHashtags, cleanTags, hashtagsText, tagsText, uploadBundleText } from "@/lib/packages";
-import { cn } from "@/lib/utils";
+import { descriptionCount, uploadDescriptionOf } from "@/lib/descriptionFooter";
+import { ChannelFooter } from "@/components/creator/ChannelFooter";
+import { UploadChecklist } from "@/components/creator/UploadChecklist";
+import { ChannelScopeLine } from "@/components/history/ChannelScopeLine";
+import { asObject, cn } from "@/lib/utils";
 import type { AiShortsPlan } from "@/api/aiShortsTypes";
 
 function TagList({ items, emptyLabel }: { items: string[]; emptyLabel: string }) {
@@ -31,71 +39,35 @@ function FieldHeader({
   label,
   labelId,
   count,
+  extra,
   action,
 }: {
   icon: React.ElementType;
   label: string;
   labelId?: string;
   count?: string;
+  /** A second figure beside the count, such as the tags' YouTube length. */
+  extra?: React.ReactNode;
   action?: React.ReactNode;
 }) {
   return (
     <div className="flex flex-wrap items-center justify-between gap-2">
-      <div className="flex items-center gap-2">
+      <div className="flex flex-wrap items-center gap-2">
         <Icon className="size-3.5 text-muted-foreground" aria-hidden="true" />
         <span id={labelId} className="text-[0.8125rem] font-medium text-foreground">{label}</span>
         {count ? <Badge variant="neutral" className="numeric">{count}</Badge> : null}
+        {extra}
       </div>
       {action}
     </div>
   );
 }
 
-/** The quality gate's verdict in plain words, and what it does not measure. */
-function QualityCheck({ plan }: { plan: AiShortsPlan }) {
-  const quality = plan.package?.generation_quality;
-  const verdict = verdictChip(quality?.verdict);
-  const issues = qualityNotes(quality?.issues);
-  const warnings = qualityNotes(quality?.warnings);
-
-  return (
-    <section aria-label="Quality check" className="space-y-2.5 rounded-xl border border-border bg-elevated p-3.5 sm:p-4">
-      <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1.5">
-        <ShieldCheck className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
-        <span className="text-[0.8125rem] font-medium text-foreground">Quality check</span>
-        <EvidenceChip tone={verdict.tone}>{verdict.label}</EvidenceChip>
-      </div>
-      <p className="text-[0.8125rem] leading-relaxed text-foreground">{verdictSummary(quality?.verdict)}</p>
-      {issues.length || warnings.length ? (
-        <ul className="space-y-1.5" aria-label="Package quality notes">
-          {issues.map((issue, index) => (
-            <li key={`issue-${index}`} className="flex gap-2 text-xs leading-relaxed text-foreground">
-              <XCircle className="mt-0.5 size-3.5 shrink-0 text-tone-bad" aria-hidden="true" />
-              <span className="min-w-0 break-words">{issue}</span>
-            </li>
-          ))}
-          {warnings.map((warning, index) => (
-            <li key={`warning-${index}`} className="flex gap-2 text-xs leading-relaxed text-foreground">
-              <AlertTriangle className="mt-0.5 size-3.5 shrink-0 text-tone-warn" aria-hidden="true" />
-              <span className="min-w-0 break-words">{warning}</span>
-            </li>
-          ))}
-        </ul>
-      ) : null}
-      <p className="text-xs leading-relaxed text-muted-foreground">
-        Checks assess source fidelity, not predicted views. This package makes no YouTube Data API research (no
-        competitor videos or view counts), so the Opportunity Score is unmeasured. Subject tags come from the
-        quote&apos;s meaning and are checked against YouTube&apos;s free search suggestions, which show what viewers
-        type, not search volume; yt and shorts are format tags.
-      </p>
-    </section>
-  );
-}
-
 /**
  * The Short's title, description, hashtags and tags, ready to copy. The
  * chosen title goes into the bundle, which is the same text the Creator and
- * History copy, so YouTube Studio gets one format wherever it came from.
+ * History copy, so YouTube Studio gets one format wherever it came from. The
+ * description is copied with the channel footer from Settings.
  */
 export function ShortsPackage({
   plan,
@@ -112,18 +84,38 @@ export function ShortsPackage({
   const titles = titleOptions(plan);
   const chosen = chosenTitle >= 0 && chosenTitle < titles.length ? chosenTitle : 0;
   const title = titles[chosen] ?? "";
-  const description = String(pkg?.description ?? "");
+  const upload = uploadDescriptionOf(pkg);
+  const description = upload.description;
   // Cleaned once, so the tags on screen are exactly the tags that get pasted.
   const tags = cleanTags(pkg?.tags);
   const hashtags = cleanHashtags(pkg?.hashtags);
-  const bundle = uploadBundleText({ title, description, tags, hashtags });
+  const bundle = uploadBundleText({
+    title,
+    description: upload.uploadDescription,
+    tags,
+    hashtags,
+    checklist: pkg?.upload_checklist,
+  });
+
+  const failedGate = gateVerdict(pkg?.generation_quality) === "RED";
 
   return (
     <Panel
       icon={Package}
       title="Upload package"
-      description="Pick a title, then copy the package into YouTube Studio: all at once, or field by field."
-      aside={pkg ? <CopyButton value={bundle} label="Copy upload package" variant="gradient" disabled={!title} /> : null}
+      description={
+        failedGate
+          ? "Failed the accuracy and rules check: fix the notes below before copying any of this into YouTube Studio."
+          : "Pick a title, then copy the package into YouTube Studio: all at once, or field by field."
+      }
+      aside={
+        pkg ? (
+          <>
+            <FailedGateChip quality={pkg.generation_quality} />
+            <CopyButton value={bundle} label="Copy upload package" variant={failedGate ? "default" : "gradient"} disabled={!title} />
+          </>
+        ) : null
+      }
       className="@container"
       data-testid="shorts-package"
     >
@@ -131,7 +123,24 @@ export function ShortsPackage({
         <UnavailableNote>No package was returned for this plan.</UnavailableNote>
       ) : (
         <div className="space-y-6">
-          <QualityCheck plan={plan} />
+          <AccuracyCheck
+            quality={pkg.generation_quality}
+            trace={pkg.generation_trace}
+            tags={tags}
+            research={pkg.keyword_research}
+            tinted={false}
+            className="rounded-xl bg-elevated"
+          >
+            This package makes no YouTube Data API research (no competitor videos or view counts), so the Opportunity
+            Score is unmeasured. Subject tags come from the quote&apos;s meaning and are checked against YouTube&apos;s free
+            search suggestions, which show what viewers type, not search volume.
+          </AccuracyCheck>
+          {pkg.creator_brief?.channel_scope ? (
+            <ChannelScopeLine
+              brief={pkg.creator_brief}
+              trace={asObject(asObject(pkg.generation_trace).channel_history)}
+            />
+          ) : null}
 
           <div className="space-y-2.5">
             <FieldHeader
@@ -204,13 +213,19 @@ export function ShortsPackage({
             <FieldHeader
               icon={FileText}
               label="Description"
-              count={description ? `${description.length} chars` : undefined}
-              action={description ? <CopyButton value={description} label="Copy description" size="xs" /> : null}
+              count={description ? descriptionCount(upload) : undefined}
+              action={
+                description ? <CopyButton value={upload.uploadDescription} label="Copy description" size="xs" /> : null
+              }
             />
             {description ? (
-              <p className="select-text whitespace-pre-wrap break-words rounded-xl border border-border bg-elevated p-3.5 text-[0.8125rem] leading-relaxed text-foreground sm:p-4">
-                <span className="block max-w-[80ch]">{description}</span>
-              </p>
+              <>
+                <p className="select-text whitespace-pre-wrap break-words rounded-xl border border-border bg-elevated p-3.5 text-[0.8125rem] leading-relaxed text-foreground sm:p-4">
+                  <span className="block max-w-[80ch]">{description}</span>
+                </p>
+                <DescriptionFallbackNote trace={pkg.generation_trace} />
+                <ChannelFooter upload={upload} />
+              </>
             ) : (
               <UnavailableNote>No description was returned.</UnavailableNote>
             )}
@@ -231,11 +246,14 @@ export function ShortsPackage({
                 icon={Tag}
                 label="Video tags"
                 count={String(tags.length)}
+                extra={tags.length ? <TagLengthBadge tags={tags} /> : null}
                 action={tags.length ? <CopyButton value={tagsText(tags)} label="Copy tags" size="xs" /> : null}
               />
-              <TagList items={tags} emptyLabel="No tags returned." />
+              <TagChips tags={tags} research={pkg.keyword_research} emptyLabel="No tags returned." />
             </div>
           </div>
+
+          <UploadChecklist items={pkg.upload_checklist} headingLevel={3} className="shadow-none" />
         </div>
       )}
     </Panel>

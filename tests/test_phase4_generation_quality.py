@@ -97,23 +97,25 @@ class Phase4QualityTests(unittest.TestCase):
         self.assertEqual(focused_short_hashtags(["letting go of the wrong person", "yt", "shorts"]), ["#shorts"])
         self.assertEqual(
             focused_short_hashtags(["painful contradiction", "seeking comfort", "yt", "shorts"]),
-            ["#shorts", "#PainfulContradiction"],
+            ["#PainfulContradiction", "#shorts"],  # gate v3: #shorts is last
         )
         # A heart is not a broken one: the feeling here is missing someone.
         self.assertEqual(
             focused_short_hashtags(["painful contradiction"], quote="My heart still misses you."),
-            ["#shorts", "#quotes", "#missingyou"],
+            ["#quotes", "#missingyou", "#shorts"],
         )
         self.assertEqual(
             focused_short_hashtags(["painful contradiction"], quote="My heart is broken, but I still smile."),
-            ["#shorts", "#quotes", "#heartbreak"],
+            ["#quotes", "#heartbreak", "#shorts"],
         )
+        # A quote Short never gets a hashtag coined from a tag ("#BeingForgotten");
+        # its third hashtag is a topic viewers follow.
         self.assertEqual(
             focused_short_hashtags(["being forgotten"], quote="Some people only value you when they need you."),
-            ["#shorts", "#quotes", "#BeingForgotten"],
+            ["#quotes", "#selfworth", "#shorts"],
         )
 
-    def test_green_requires_average_subject_tag_score_of_72(self):
+    def test_a_weak_tag_score_is_a_note_for_every_format(self):
         def judged(score, video_format, title):
             package = valid_package(title)
             package["variants"] = [title]
@@ -137,11 +139,12 @@ class Phase4QualityTests(unittest.TestCase):
             )
             return gate, {item["code"]: item["severity"] for item in gate["final_seo_quality"]["warnings"]}
 
+        # YouTube says tags are "not important" for any format (guidance sheet, section 5), so the
+        # weak score is reported and never decides the verdict, for a long video as for a Short.
         gate, notes = judged(70, "story", "Did I Deserve More Than the Bare Minimum?")
-        self.assertEqual(gate["verdict"], "YELLOW")
-        self.assertEqual(notes["weak_tag_usefulness"], "warning")
-        # Tags play a minimal role in a Short's discovery: the weak score is
-        # reported, but it does not decide the Short's verdict.
+        strong_story, _ = judged(95, "story", "Did I Deserve More Than the Bare Minimum?")
+        self.assertEqual(notes["weak_tag_usefulness"], "info")
+        self.assertEqual(gate["verdict"], strong_story["verdict"])
         weak, notes = judged(70, "youtube_shorts", "Did I Deserve More Than the Bare Minimum? 💔 #shorts")
         strong, _ = judged(95, "youtube_shorts", "Did I Deserve More Than the Bare Minimum? 💔 #shorts")
         self.assertEqual(notes["weak_tag_usefulness"], "info")
@@ -182,10 +185,11 @@ class Phase4QualityTests(unittest.TestCase):
         combined = " ".join([package["title"], package["description"], *package["tags"]]).casefold()
         self.assertNotIn("how to is-", combined)
         self.assertNotIn("background of the video is", package["description"].casefold())
-        # The quote is too long to keep whole, so the title is its punchline
-        # sentence, uncut; "You don't give up overnight on someone" alone
-        # stops before the point.
-        self.assertTrue(package["title"].startswith("You reach a point where your heart quietly says, Enough"))
+        # The quote fits YouTube's 100 characters, so the title is the whole
+        # quote (gate v3), uncut; "You don't give up overnight on someone"
+        # alone stops before the point.
+        self.assertTrue(package["title"].startswith("You don't give up overnight on someone. You reach a point where"))
+        self.assertIn("your heart quietly says, Enough", package["title"])
         self.assertNotIn("…", package["title"])
         self.assertNotIn("#shorts", package["title"].casefold())
         self.assertIn("you don't give up overnight on someone", package["description"].casefold())
@@ -214,7 +218,7 @@ class Phase4QualityTests(unittest.TestCase):
         self.assertNotIn("A lone person walks", package["description"])
         self.assertNotIn("A One person", package["description"])
         self.assertNotIn("inner silence", package["tags"])
-        self.assertEqual(package["hashtags"], ["#shorts", "#quotes", "#silence"])
+        self.assertEqual(package["hashtags"], ["#quotes", "#silence", "#shorts"])
 
         title_rows = [{"title": title, "package_intent": "Browse"} for title in package["variants"]]
         choices = build_title_thumbnail_packages(title_rows, brief, validated=True)
@@ -279,7 +283,7 @@ class Phase4QualityTests(unittest.TestCase):
             "title": "Know Your Worth—You're Hard to Replace ✨ #shorts",
             "variants": ["Know Your Worth—You're Hard to Replace ✨ #shorts"],
             "description": f'“{quote}”\n\nA reflection about recognizing your worth.',
-            "tags": tags,
+            "tags": [*tags, "yt", "shorts"],  # every Short carries the fixed tags (gate v3)
             "hashtags": ["#shorts", "#KnowYourWorth"],
         }
         gate = evaluate_package_quality(
@@ -317,7 +321,7 @@ class Phase4QualityTests(unittest.TestCase):
             "title": quote + " #shorts",
             "variants": [quote + " #shorts"],
             "description": f'“{quote}” A reflective moment about silence.',
-            "tags": ["inner silence"],
+            "tags": ["inner silence", "yt", "shorts"],  # every Short carries the fixed tags (gate v3)
             "hashtags": ["#shorts"],
         }
         gate = evaluate_package_quality(
@@ -330,10 +334,12 @@ class Phase4QualityTests(unittest.TestCase):
                 "creator_intent": "A reflective Short about solitude and private thoughts.",
             },
         )
-        self.assertEqual(gate["verdict"], "YELLOW")
-        warning_codes = {item["code"] for item in gate["warnings"] + gate["final_seo_quality"]["warnings"]}
-        self.assertIn("title_duplicates_on_screen_quote", warning_codes)
-        self.assertIn("sparse_tag_set", warning_codes)
+        # Both are still reported, as notes: the whole quote as the title is the owner's standard, and
+        # a Short's sparse tags never decided its verdict. Neither limits the verdict (gate v3).
+        notes = {item["code"]: item["severity"] for item in gate["warnings"] + gate["final_seo_quality"]["warnings"]}
+        self.assertEqual(notes["title_duplicates_on_screen_quote"], "info")
+        self.assertEqual(notes["sparse_tag_set"], "info")
+        self.assertEqual(gate["verdict"], "GREEN")
 
     def test_two_strong_subject_tags_do_not_trigger_padding_warning(self):
         quote = "The worst feeling is being forgotten by someone you cannot forget."

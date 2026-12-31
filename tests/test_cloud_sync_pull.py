@@ -14,6 +14,7 @@ from win_engine.feedback.ai_shorts_store import AiShortsStore
 from win_engine.feedback.audit_experiment_store import AuditExperimentStore
 from win_engine.feedback.cloud_sync import CloudSyncService, _hash
 from win_engine.feedback.history_store import HistoryStore
+from win_engine.feedback.migrations import ClosingConnection
 
 UPDATED_AT = "2026-08-28T10:00:00+00:00"
 
@@ -66,7 +67,7 @@ class CloudPullTests(unittest.TestCase):
         return run_id
 
     def _remote_row(self, run_id, *, revision=1, mutate=None, updated_at=UPDATED_AT):
-        with sqlite3.connect(self.source_store.database_path) as connection:
+        with sqlite3.connect(self.source_store.database_path, factory=ClosingConnection) as connection:
             payload = self.source._package_payload(connection, run_id)
             sync_uuid = connection.execute(
                 "SELECT sync_uuid FROM cloud_sync_packages WHERE analysis_run_id=?", (run_id,)
@@ -76,7 +77,7 @@ class CloudPullTests(unittest.TestCase):
         return (sync_uuid, "device-a", revision, _hash(payload), json.dumps(payload), updated_at, None)
 
     def _query(self, sql, params=()):
-        with sqlite3.connect(self.store.database_path) as connection:
+        with sqlite3.connect(self.store.database_path, factory=ClosingConnection) as connection:
             return connection.execute(sql, params).fetchall()
 
     def test_a_row_this_version_cannot_apply_is_skipped_and_the_rest_still_apply(self):

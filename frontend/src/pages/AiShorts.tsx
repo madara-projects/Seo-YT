@@ -20,6 +20,12 @@ import { useElapsedSeconds } from "@/hooks/useElapsed";
 import { useSelectedId } from "@/hooks/useSelection";
 import { ApiError, apiErrorMessage, apiRequestId, formatApiError } from "@/api/client";
 import { aiShortsFormDefaults, quoteBlocker, quoteExcerpt, type AiShortsFormValues } from "@/lib/aiShortsFormat";
+import {
+  readRememberedTargetChannel,
+  rememberTargetChannel,
+  targetChannelOfBrief,
+  targetChannelValue,
+} from "@/lib/targetChannel";
 import type { AiShortsGenerateRequest, AiShortsPlan, AiShortsPlanSummary } from "@/api/aiShortsTypes";
 
 /** A quote Short has no audience region to ask for; the package language is the only choice. */
@@ -32,17 +38,22 @@ function toRequest(values: AiShortsFormValues): AiShortsGenerateRequest {
     parts: values.parts,
     mood_hint: values.moodHint.trim(),
     region: REGION,
+    // "" for the connected channel, else the other channel's name.
+    target_channel: targetChannelValue(values),
   };
 }
 
 /** The form as it was for a run, so coming back mid-run shows what was asked for. */
 function fromRequest(request: AiShortsGenerateRequest | undefined): AiShortsFormValues | null {
   if (!request) return null;
+  const target = String(request.target_channel ?? "").trim();
   return {
     quote: request.quote,
     moodHint: request.mood_hint ?? "",
     parts: request.parts,
     language: request.language,
+    target_channel_mode: target ? "other" : "connected",
+    target_channel: target,
   };
 }
 
@@ -60,7 +71,10 @@ export default function AiShortsPage() {
   const deletePlan = useDeleteAiShortsPlan();
   const { selectedId, select, detailRef } = useSelectedId("plan");
 
-  const [values, setValues] = useState<AiShortsFormValues>(() => fromRequest(latest?.variables) ?? aiShortsFormDefaults);
+  // A new form starts from the channel chosen last, on this page or in the Creator.
+  const [values, setValues] = useState<AiShortsFormValues>(
+    () => fromRequest(latest?.variables) ?? { ...aiShortsFormDefaults, ...readRememberedTargetChannel() },
+  );
   // A run whose outcome the creator has moved on from: its error is no longer
   // shown, and its result no longer stands in for an open plan. (Deleting a
   // plan drops the runs it made stale from the cache instead; see the hook.)
@@ -86,6 +100,7 @@ export default function AiShortsPage() {
     (next: AiShortsFormValues) => {
       if (quoteBlocker(next)) return;
       setValues(next);
+      rememberTargetChannel(next);
       // The new plan opens once it is written; the hook has already cached it.
       mutate(toRequest(next), { onSuccess: (data) => select(data.id) });
     },
@@ -96,7 +111,14 @@ export default function AiShortsPage() {
 
   /** The same quote again (a template draft for Gemini, or another take): the plan's own request, not the form's. */
   const regenerate = (draft: AiShortsPlan) =>
-    submit({ quote: draft.quote, moodHint: draft.mood_hint ?? "", parts: draft.parts, language: draft.language });
+    submit({
+      quote: draft.quote,
+      moodHint: draft.mood_hint ?? "",
+      parts: draft.parts,
+      language: draft.language,
+      // For the channel the plan's package was written for.
+      ...targetChannelOfBrief(draft.package?.creator_brief),
+    });
 
   const retryFailed = () => {
     const prior = fromRequest(current?.variables);

@@ -15,6 +15,7 @@ from googleapiclient.errors import HttpError
 
 from win_engine.core.config import Settings
 from win_engine.feedback.history_store import HistoryStore, window_covered_hours
+from win_engine.feedback.migrations import ClosingConnection
 from win_engine.integrations.youtube_channel import YouTubeChannelService
 
 BUILD = "win_engine.integrations.youtube_channel.build"
@@ -200,7 +201,7 @@ class StoreTests(Base):
         self.store.record_performance_snapshot(
             "storevid4", 24, views=55, snapshot_window="24h", source_start_date="2026-07-31", source_end_date="2026-08-01",
         )
-        with sqlite3.connect(self.path) as connection:
+        with sqlite3.connect(self.path, factory=ClosingConnection) as connection:
             connection.execute(
                 """INSERT INTO video_performance_snapshots(youtube_video_id, age_hours, views, snapshot_window,
                        snapshot_status, captured_at, metadata_json, covered_hours)

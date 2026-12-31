@@ -126,6 +126,31 @@ describe("LearningPanel", () => {
     expect(screen.getByTestId("learning-pattern")).toHaveTextContent("No pattern yet: a leading group needs 10");
   });
 
+  it("says what the cohort's videos are compared on, in the backend's words", () => {
+    // `GET /api/learning/cohorts` for a cohort of Shorts (history_store.MEASURE_LABELS).
+    renderPanel({
+      sample_size: 45,
+      confidence_label: "Large sample (20+ videos)",
+      learning_allowed: true,
+      next_threshold: null,
+      comparison_measure: "window_total_views",
+      comparison_measure_label: "total views in the completed window",
+      comparison_measure_reason: "Shorts are compared on the window's total views.",
+      pattern_signal: { status: "no_pattern", reason: "the leading three videos' lead is one chance alone produces." },
+    });
+    const measure = screen.getByTestId("learning-measure");
+    expect(measure).toHaveTextContent("Compared on: total views in the completed window.");
+    expect(measure).toHaveAttribute("title", "Shorts are compared on the window's total views.");
+    // Enough videos is information about the sample, not a found pattern: no green chip beside "No pattern".
+    expect(screen.getByText("Large sample (20+ videos)")).not.toHaveClass("text-tone-ok");
+    expect(screen.getByTestId("learning-pattern")).toHaveTextContent("No pattern: the leading three");
+  });
+
+  it("names no measure when the payload carries none", () => {
+    renderPanel({ sample_size: 3, confidence_label: "Collecting evidence", learning_allowed: false, next_threshold: 5 });
+    expect(screen.queryByTestId("learning-measure")).not.toBeInTheDocument();
+  });
+
   it("shows no pattern line when the payload has no pattern_signal", () => {
     renderPanel({ sample_size: 3, confidence_label: "Collecting evidence", learning_allowed: false, next_threshold: 5 });
     expect(screen.getByText("Collecting evidence")).toBeInTheDocument();

@@ -145,16 +145,22 @@ class PatternGateTests(ChannelLearningFixture):
         self.assertNotIn("linked-video pattern:", block)
         self.assertIn("No linked-video pattern", block)
 
-    def test_a_leading_group_a_quarter_ahead_of_the_rest_is_a_pattern(self):
+    def test_a_leading_group_a_quarter_ahead_of_the_rest_is_listed_but_is_not_a_pattern(self):
+        # Round 2 (REVIEW2 M1): the top of any sorted list is ahead of the rest, so the margin alone, and the
+        # log-normal chance test that followed it, called a pattern in most no-pattern cohorts with a
+        # heavier-tailed spread. The three are now listed as plain facts and never sent to the writer.
         for views in self.SPLIT:
             self.linked(views=views)
         summary = learning_summary(self.path)
         signal = summary["pattern_signal"]
-        self.assertEqual(signal["status"], "pattern")
         self.assertGreaterEqual(signal["margin"], signal["minimum_margin"])
-        self.assertEqual([item["views"] for item in summary["best_videos"]], [450, 420, 400])
-        self.assertEqual([item["views"] for item in summary["weakest_videos"]], [100, 110, 120])
-        self.assertIn("linked-video pattern:", self.prompt_block(summary))
+        self.assertEqual(signal["status"], "no_pattern")
+        self.assertFalse(summary["pattern_found"])
+        self.assertIn("as the top of any sorted list is", signal["reason"])
+        self.assertEqual((summary["best_videos"], summary["weakest_videos"]), ([], []))
+        self.assertEqual([item["views"] for item in summary["top_videos"]], [450, 420, 400])
+        self.assertEqual(summary["top_videos_label"], "top videos by views (no claim that anything they share caused it)")
+        self.assertNotIn("linked-video pattern:", self.prompt_block(summary))
 
     def test_a_mixed_cohort_is_not_compared(self):
         for index, views in enumerate(self.SPLIT):
@@ -176,8 +182,9 @@ class PatternGateTests(ChannelLearningFixture):
             self.linked(views=views, format_val=formats[index % 3])
         summary = learning_summary(self.path)
         self.assertEqual(summary["sample_size"], 10)
-        self.assertEqual(summary["pattern_signal"]["status"], "pattern")
-        self.assertEqual([item["views"] for item in summary["best_videos"]], [450, 420, 400])
+        # One cohort, so it is compared ("no_pattern", not "mixed_cohort") and its top videos are listed.
+        self.assertEqual(summary["pattern_signal"]["status"], "no_pattern")
+        self.assertEqual([item["views"] for item in summary["top_videos"]], [450, 420, 400])
         # A Short beside them is still a different cohort.
         for views in self.SPLIT:
             self.linked(views=views)
@@ -228,13 +235,18 @@ class CoveredDayTests(ChannelLearningFixture):
     """A "24h" window is whole Pacific days: 24 to 48 hours after publication."""
 
     def test_videos_are_ranked_by_views_per_covered_day_not_raw_totals(self):
+        # Gate v3 (24 Dec 2026): this holds for long videos, whose views keep
+        # arriving. A Short's views are in within a day, so ranking Shorts per
+        # covered day put a 25-hour window first for being short; Shorts are
+        # now ranked on the window's total (history_store.window_outcome).
         long_window = self.linked(views=470, covered_hours=47.0)
         short_window = self.linked(views=300, covered_hours=25.0)
         evidence = learning_summary(self.path)["linked_evidence"]
         # 470 views in 47 hours is 240 a day; 300 in 25 hours is 288.
-        self.assertEqual([item["video_id"] for item in evidence], [short_window, long_window])
-        self.assertEqual([item["views_per_covered_day"] for item in evidence], [288.0, 240.0])
-        self.assertEqual([item["covered_hours"] for item in evidence], [25.0, 47.0])
+        self.assertEqual([item["video_id"] for item in evidence], [long_window, short_window])
+        self.assertEqual([item["views_per_covered_day"] for item in evidence], [240.0, 288.0])
+        self.assertEqual([item["covered_hours"] for item in evidence], [47.0, 25.0])
+        self.assertEqual([item["comparison_value"] for item in evidence], [470.0, 300.0])
 
     def test_a_row_without_stored_coverage_uses_its_publication_time(self):
         video_id = self.linked(views=480, covered_hours=None)
@@ -251,10 +263,11 @@ class CoveredDayTests(ChannelLearningFixture):
         summary = learning_summary(self.path)
         self.assertEqual((summary["sample_size"], summary["compared_sample_size"]), (11, 10))
         self.assertIsNone(self.evidence(unknown)["views_per_covered_day"])
-        self.assertNotIn(unknown, [item["video_id"] for item in summary["best_videos"]])
-        self.assertEqual([item["views"] for item in summary["best_videos"]], [450, 420, 400])
-        self.assertIn("views per covered day", summary["recommendation"])
-        self.assertEqual(summary["pattern_signal"]["measure"], "views per covered day")
+        self.assertNotIn(unknown, [item["video_id"] for item in summary["top_videos"]])
+        self.assertEqual([item["views"] for item in summary["top_videos"]], [450, 420, 400])
+        # The fixture's videos are Shorts, compared on the window's total since gate v3.
+        self.assertIn("total views in the completed window", summary["recommendation"])
+        self.assertEqual(summary["pattern_signal"]["measure"], "total views in the completed window")
 
     def test_a_small_sample_says_how_many_windows_are_not_compared(self):
         for _ in range(3):
@@ -282,8 +295,11 @@ class CoveredDayTests(ChannelLearningFixture):
         baseline = self.store._comparable_snapshot_baseline(
             link, self.store.completed_evidence_snapshot(videos[0], "24h"), comparable)
         # By raw totals the video trails its peers (300 against a median of 435),
-        # yet it leads them per covered day (288 against 220): a verdict on this
-        # baseline must read the per-day pair.
+        # yet it leads them per covered day (288 against 220). Since gate v3 a
+        # verdict reads comparison_value against median_comparison_value, which
+        # for these Shorts are the totals: the 25-hour window no longer leads.
+        self.assertEqual((baseline["comparison_measure"], baseline["comparison_value"],
+                          baseline["median_comparison_value"]), ("window_total_views", 300.0, 435.0))
         self.assertEqual(baseline["median_views"], 435.0)
         self.assertEqual((baseline["views_per_covered_day"], baseline["median_views_per_covered_day"]), (288.0, 220.0))
         self.assertEqual(baseline["covered_sample_size"], 2)
@@ -320,15 +336,19 @@ class ContemporaneousMetadataTests(ChannelLearningFixture):
     def test_editing_title_and_tags_after_the_snapshot_does_not_change_the_writer_example(self):
         video_id, link_id = self.leading_video_with_observed_metadata()
         before = learning_summary(self.path)
-        self.assertEqual(before["best_videos"][0]["video_id"], video_id)
-        self.assertEqual(before["best_videos"][0]["title_attribution"], "observed")
+        self.assertEqual(before["top_videos"][0]["video_id"], video_id)
+        self.assertEqual(before["top_videos"][0]["title_attribution"], "observed")
 
         self.edit_after_the_window(link_id)
         after = learning_summary(self.path)
-        self.assertEqual(after["best_videos"][0], before["best_videos"][0])
-        self.assertEqual((after["best_videos"][0]["title"], after["best_videos"][0]["actual_tags"]),
+        self.assertEqual(after["top_videos"][0], before["top_videos"][0])
+        self.assertEqual((after["top_videos"][0]["title"], after["top_videos"][0]["actual_tags"]),
                          ("Original title", ["original tag"]))
-        block = self.prompt_block(after)
+        # Round 2: the summary hands the writer no example video at all.
+        self.assertEqual(after["best_videos"], [])
+        self.assertNotIn("Original title", self.prompt_block(after))
+        # Given the same record as an example, the writer still shows the title and tags of the window.
+        block = self.prompt_block({**after, "best_videos": after["top_videos"]})
         self.assertIn('"Original title"', block)
         self.assertIn("original tag", block)
         self.assertNotIn("Edited later", block)
@@ -383,7 +403,7 @@ class ContemporaneousMetadataTests(ChannelLearningFixture):
         self.store.update_linked_video_metadata(int(link["id"]), {"title": "Retitled later", "tags": ["new tag"]})
         summary = learning_summary(self.path)
         self.assertEqual(summary["sample_size"], 10)
-        leading = summary["best_videos"][0]
+        leading = summary["top_videos"][0]
         self.assertEqual((leading["video_id"], leading["views"]), (video_id, 900))
         self.assertEqual((leading["title"], leading["actual_tags"], leading["title_attribution"]),
                          (None, None, "unknown"))

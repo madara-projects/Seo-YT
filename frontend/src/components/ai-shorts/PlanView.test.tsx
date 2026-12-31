@@ -123,7 +123,10 @@ describe("PlanView header", () => {
     expect(within(tab).getByTestId("package-notes-badge")).toHaveTextContent("2");
     await user.click(within(header).getByRole("button", { name: "Open Upload package" }));
     expect(tab).toHaveAttribute("aria-selected", "true");
-    expect(within(screen.getByTestId("shorts-package")).getByText("Quality check: review warnings")).toBeInTheDocument();
+    // This plan's verdict carries no accuracy section: it is shown as the older, format-only check.
+    const pkg = within(screen.getByTestId("shorts-package"));
+    expect(pkg.getByText("Older format check: read the notes")).toBeInTheDocument();
+    expect(pkg.getByText("Checked with the older format-only rules")).toBeInTheDocument();
   });
 
   it("opens a failed check by itself", () => {
@@ -345,17 +348,23 @@ describe("Prompts tab", () => {
 });
 
 describe("Upload package tab", () => {
-  it("sums up the quality check honestly and copies the chosen title in the package", async () => {
+  it("sums up the accuracy and rules check honestly and copies the chosen title in the package", async () => {
     const user = setupUser();
     renderView();
     await openTab(user, /Upload package/);
 
     const pkg = screen.getByTestId("shorts-package");
-    const quality = within(pkg).getByRole("region", { name: "Quality check" });
-    expect(within(quality).getByText("Passed quality check")).toBeInTheDocument();
-    expect(within(quality).getByText("The title, description and tags stay true to the quote.")).toBeInTheDocument();
-    expect(quality).toHaveTextContent(/not predicted views/);
+    const quality = within(pkg).getByRole("region", { name: "Accuracy and rules check" });
+    expect(within(quality).getByText("Accurate and within the rules")).toBeInTheDocument();
+    expect(
+      within(quality).getByText("Accurate to your script and within YouTube's rules. This check cannot predict views."),
+    ).toBeInTheDocument();
+    expect(within(quality).getByTestId("check-accuracy")).toHaveTextContent("Verified by rules and a model review");
+    expect(within(quality).getByTestId("check-tags")).toHaveTextContent("2 searched on YouTube · 0 not found");
+    expect(within(quality).getByTestId("check-tags")).toHaveTextContent("Your fixed tags: yt, shorts");
     expect(quality).toHaveTextContent(/makes no YouTube Data API research/);
+    // The word "quality" would promise a judgement of the video; the check makes none.
+    expect(quality.textContent).not.toMatch(/quality/i);
 
     const options = within(pkg).getAllByTestId("title-option");
     expect(options).toHaveLength(3);
@@ -484,5 +493,31 @@ describe("Scene notes tab", () => {
     expect(within(notes).getByText("trust issues")).toBeInTheDocument();
     expect(within(notes).getByText("late night")).toBeInTheDocument();
     expect(within(notes).getByText(AI_SHORTS_PLAN.audio!.description!)).toBeInTheDocument();
+  });
+});
+
+describe("PlanView: the header pill and the package's verdict", () => {
+  const withQuality = (generation_quality: unknown): AiShortsPlan =>
+    ({ ...AI_SHORTS_PLAN, checks: { passed: true }, package: { ...AI_SHORTS_PLAN.package, generation_quality } }) as AiShortsPlan;
+
+  it("never says Ready for a package nobody checked, or one only the older rules read", () => {
+    const first = renderView({ plan: withQuality(undefined) });
+    expect(within(screen.getByTestId("plan-header")).getByText("Package not checked")).toBeInTheDocument();
+    expect(within(screen.getByTestId("plan-header")).queryByText("Ready")).not.toBeInTheDocument();
+    first.unmount();
+
+    renderView({ plan: withQuality({ status: "pass", passed: true, verdict: "GREEN", rules_version: "phase2g-v1" }) });
+    expect(within(screen.getByTestId("plan-header")).getByText("Format-only check")).toBeInTheDocument();
+    expect(within(screen.getByTestId("plan-header")).queryByText("Ready")).not.toBeInTheDocument();
+  });
+
+  it("names a failed package by the verdict's label in the pill and beside the copy button", async () => {
+    const user = setupUser();
+    renderView({ plan: withQuality({ status: "fail", passed: false, verdict: "RED", rules_version: "v3-test", issues: ["The title cuts the quote"] }) });
+    expect(within(screen.getByTestId("plan-header")).getByRole("button", { name: /Failed the accuracy and rules check/ })).toBeInTheDocument();
+    await openTab(user, /Upload package/);
+    const pkg = within(screen.getByTestId("shorts-package"));
+    expect(pkg.getByTestId("failed-gate-chip")).toHaveTextContent("Failed the accuracy and rules check: not upload-ready");
+    expect(pkg.getByRole("button", { name: /copy upload package/i })).toBeInTheDocument();
   });
 });

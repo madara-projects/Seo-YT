@@ -7,7 +7,15 @@
  * backend omits what it could not write rather than inventing a value, and
  * the UI shows that honestly.
  */
-import type { AiShortsRunMarker, TitleThumbnailPackage } from "./types";
+import type {
+  AiShortsRunMarker,
+  CreatorBrief,
+  GenerationQuality,
+  KeywordResearch,
+  TitleThumbnailPackage,
+  UploadChecklistItem,
+} from "./types";
+import type { UploadDescriptionFields } from "./descriptionFooterTypes";
 
 export type FlowMode = "text_to_video" | "extend";
 
@@ -66,14 +74,18 @@ export interface AiShortsChecks {
 /** Items the quality gate reports; the backend sends strings or small objects. */
 export type QualityNote = string | { message?: string; reason?: string; code?: string; [key: string]: unknown };
 
-export interface AiShortsGenerationQuality {
-  verdict?: "GREEN" | "YELLOW" | "RED" | string;
+/** The same gate as the Creator's, so both pages read one verdict the same way. */
+export interface AiShortsGenerationQuality extends GenerationQuality {
   warnings?: QualityNote[];
   issues?: QualityNote[];
   final_seo_quality?: Record<string, unknown>;
 }
 
-export interface AiShortsPackage {
+/**
+ * The History run's payload. The server adds `upload_description` and the
+ * other footer keys beside `description` when it is read (never saved).
+ */
+export interface AiShortsPackage extends UploadDescriptionFields {
   title?: string;
   title_variants?: string[];
   description?: string;
@@ -81,6 +93,13 @@ export interface AiShortsPackage {
   hashtags?: string[];
   title_thumbnail_packages?: TitleThumbnailPackage[];
   generation_quality?: AiShortsGenerationQuality;
+  /** The brief the package was written from; carries `target_channel` and `channel_scope`. */
+  creator_brief?: CreatorBrief;
+  /** `channel_history` says whose history the package was written against. */
+  generation_trace?: Record<string, unknown>;
+  /** Present when the package carries its tag evidence (per-tag `demand_state`). */
+  keyword_research?: KeywordResearch;
+  upload_checklist?: UploadChecklistItem[];
   generation_source?: string;
   /** The package is the History run's payload, marked as written here. */
   source_page?: string;
@@ -163,4 +182,6 @@ export interface AiShortsGenerateRequest {
   parts: number;
   mood_hint?: string;
   region: string;
+  /** "" for the connected channel, else the name of the channel the Short is for. */
+  target_channel?: string;
 }

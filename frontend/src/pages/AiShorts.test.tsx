@@ -134,7 +134,7 @@ describe("AI Shorts form", () => {
 
     await user.type(screen.getByLabelText("Quote"), " words");
     expect(button).toBeEnabled();
-    expect(button).toHaveAccessibleDescription("Uses up to 6 Gemini calls. No YouTube Data API quota; tags are checked against free YouTube search suggestions.");
+    expect(button).toHaveAccessibleDescription("Uses up to 7 Gemini calls. No YouTube Data API quota; tags are checked against free YouTube search suggestions.");
     // Only the recent list was read; nothing was generated.
     expect(generateBodies()).toHaveLength(0);
   });
@@ -155,7 +155,92 @@ describe("AI Shorts form", () => {
       parts: 3,
       mood_hint: "rain on a window",
       region: "global",
+      target_channel: "",
     });
+  });
+});
+
+describe("AI Shorts: which channel the Short is for", () => {
+  it("sends the connected channel as an empty target_channel, and shows no note in its place", async () => {
+    const user = setupUser();
+    renderPage();
+
+    const channel = await screen.findByRole("group", { name: "This video is for" });
+    expect(within(channel).getByRole("radio", { name: /My connected channel/ })).toBeChecked();
+    expect(screen.queryByTestId("channel-note")).not.toBeInTheDocument();
+    await generate(user);
+
+    await waitFor(() => expect(generateBodies()).toHaveLength(1));
+    expect(generateBodies()[0]).toHaveProperty("target_channel", "");
+  });
+
+  it("asks for another channel's name before writing, then sends and remembers it", async () => {
+    const user = setupUser();
+    renderPage();
+
+    await user.type(await screen.findByLabelText("Quote"), QUOTE);
+    const channel = screen.getByRole("group", { name: "This video is for" });
+    await user.click(within(channel).getByRole("radio", { name: /Another channel/ }));
+    const write = screen.getByRole("button", { name: "Write Flow prompts" });
+    expect(write).toBeDisabled();
+    expect(screen.getByText("Name the channel this video is for, or choose your connected channel.")).toBeInTheDocument();
+
+    await user.type(within(channel).getByLabelText("Channel name"), " Therla Bro Facts  ");
+    expect(write).toBeEnabled();
+    await user.click(write);
+
+    await waitFor(() => expect(generateBodies()).toHaveLength(1));
+    expect(generateBodies()[0]).toEqual({
+      quote: QUOTE,
+      language: "english",
+      parts: 2,
+      mood_hint: "",
+      region: "global",
+      target_channel: "Therla Bro Facts",
+    });
+    expect(JSON.parse(localStorage.getItem("win-engine-target-channel") ?? "{}")).toEqual({
+      target_channel_mode: "other",
+      target_channel: "Therla Bro Facts",
+    });
+  });
+
+  it("starts from the channel chosen last, here or in the Creator", async () => {
+    localStorage.setItem(
+      "win-engine-target-channel",
+      JSON.stringify({ target_channel_mode: "other", target_channel: "Therla Bro Facts" }),
+    );
+    const user = setupUser();
+    renderPage();
+
+    const channel = await screen.findByRole("group", { name: "This video is for" });
+    expect(within(channel).getByRole("radio", { name: /Another channel/ })).toBeChecked();
+    expect(within(channel).getByLabelText("Channel name")).toHaveValue("Therla Bro Facts");
+    await generate(user);
+
+    await waitFor(() => expect(generateBodies()).toHaveLength(1));
+    expect(generateBodies()[0]).toHaveProperty("target_channel", "Therla Bro Facts");
+  });
+
+  it("writes a plan again for the channel its package was written for, not the one now in the form", async () => {
+    const forOther = {
+      ...AI_SHORTS_PLAN,
+      package: {
+        ...AI_SHORTS_PLAN.package,
+        creator_brief: { target_channel: "Therla Bro Facts", channel_scope: "other", channel_title: "Therla Bro Facts" },
+      },
+    };
+    const route = fetchMock.getMockImplementation() as (url: string, init?: RequestInit) => Promise<unknown>;
+    fetchMock.mockImplementation((url: string, init?: RequestInit) =>
+      String(url) === "/api/ai-shorts/plans/31" && (init?.method ?? "GET") === "GET" ? Promise.resolve(json(forOther)) : route(url, init),
+    );
+    const user = setupUser();
+    renderPage("/ai-shorts?plan=31");
+    const header = await screen.findByRole("region", { name: "This AI Short" });
+
+    await user.click(within(header).getByRole("button", { name: "Write again" }));
+
+    await waitFor(() => expect(generateBodies()).toHaveLength(1));
+    expect(generateBodies()[0]).toHaveProperty("target_channel", "Therla Bro Facts");
   });
 });
 
@@ -216,7 +301,7 @@ describe("AI Shorts results", () => {
     await openTab(user, "Upload package");
     const pkg = screen.getByTestId("shorts-package");
     expect(within(pkg).getByText(AI_SHORTS_PLAN.package!.title!)).toBeInTheDocument();
-    expect(within(pkg).getByText("Passed quality check")).toBeInTheDocument();
+    expect(within(pkg).getByText("Accurate and within the rules")).toBeInTheDocument();
     expect(within(pkg).getAllByTestId("title-option")).toHaveLength(3);
     expect(within(pkg).getByText("#betrayal")).toBeInTheDocument();
     expect(within(pkg).getByRole("button", { name: "Copy upload package" })).toBeEnabled();
@@ -231,7 +316,14 @@ describe("AI Shorts results", () => {
     await user.click(within(header).getByRole("button", { name: "Write again" }));
 
     await waitFor(() => expect(generateBodies()).toHaveLength(1));
-    expect(generateBodies()[0]).toEqual({ quote: QUOTE, language: "english", parts: 2, mood_hint: "", region: "global" });
+    expect(generateBodies()[0]).toEqual({
+      quote: QUOTE,
+      language: "english",
+      parts: 2,
+      mood_hint: "",
+      region: "global",
+      target_channel: "",
+    });
   });
 
   it("says the package makes no YouTube Data API research but checks tags against search suggestions", async () => {
@@ -393,7 +485,7 @@ describe("AI Shorts results", () => {
     expect(within(header).getByText("Draft: built-in template")).toBeInTheDocument();
     expect(within(header).getByText(/Gemini was unavailable/)).toBeInTheDocument();
     await openTab(user, "Upload package");
-    expect(within(screen.getByTestId("shorts-package")).getByText("Quality check: review warnings")).toBeInTheDocument();
+    expect(within(screen.getByTestId("shorts-package")).getByText("Older format check: read the notes")).toBeInTheDocument();
 
     generateResponse = () => json(AI_SHORTS_PLAN);
     await user.click(within(header).getByRole("button", { name: "Retry with Gemini" }));
@@ -418,6 +510,7 @@ describe("AI Shorts results", () => {
       parts: 2,
       mood_hint: "rain on a window",
       region: "global",
+      target_channel: "",
     });
   });
 

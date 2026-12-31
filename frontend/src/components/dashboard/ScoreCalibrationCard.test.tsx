@@ -84,6 +84,84 @@ describe("ScoreCalibrationCard", () => {
     expect(screen.getByTestId("calibration-recommendation")).toHaveTextContent("Retire");
   });
 
+  it("heads the groups with the server's outcome label", async () => {
+    body = POSITIVE_CALIBRATION;
+    renderCard();
+    expect(await screen.findByText("Total views in the completed 7d window, by format and language")).toBeInTheDocument();
+  });
+
+  it("shows the median each half was compared on, in its group's own measure", async () => {
+    // A long-form group is compared per covered day; its raw window totals (median_views) are not what was ranked.
+    body = {
+      ...POSITIVE_CALIBRATION,
+      comparison_measure: "mixed_formats",
+      comparison_measure_label: "each format's own measure",
+      outcome: "each_formats_own_measure_at_completed_window",
+      outcome_label: "Shorts on total views and long-form videos on views per covered day, at the completed 7d window",
+      groups: [
+        ...POSITIVE_CALIBRATION.groups,
+        {
+          format: "long_form", language: "english", sample_size: 6, enough_samples: true,
+          comparison_measure: "views_per_covered_day", comparison_measure_label: "views per covered day", median_score: 48,
+          higher_scoring: { sample_size: 3, median_views: 4200, median_views_per_covered_day: 612.4, comparison_median: 612.4 },
+          lower_scoring: { sample_size: 3, median_views: 5100, median_views_per_covered_day: 41.26, comparison_median: 41.26 },
+          spearman_rho: 0.6, direction: "higher",
+        },
+      ],
+    };
+    renderCard();
+
+    expect(
+      await screen.findByText(
+        "Shorts on total views and long-form videos on views per covered day, at the completed 7d window, by format and language",
+      ),
+    ).toBeInTheDocument();
+    const [shorts, long] = screen.getAllByTestId("calibration-group");
+    expect(shorts).toHaveTextContent("Higher-scoring: median 610 views (5) · Lower-scoring: median 180 views (5)");
+    expect(long).toHaveTextContent(
+      "Higher-scoring: median 612 views per covered day (3) · Lower-scoring: median 41.3 views per covered day (3)",
+    );
+    // The raw totals would have read the other way round, so they are not shown as the comparison.
+    expect(long).not.toHaveTextContent(/4,200|5,100/);
+  });
+
+  it("names no measure when outcome_label is null, and shows an empty half as n/a", async () => {
+    body = {
+      ...INSUFFICIENT_CALIBRATION,
+      outcome_label: null,
+      groups: [
+        {
+          ...INSUFFICIENT_CALIBRATION.groups[0],
+          higher_scoring: { sample_size: 0, median_views: null, median_views_per_covered_day: null, comparison_median: null },
+        },
+      ],
+    };
+    const { container } = renderCard();
+
+    expect(await screen.findByText("By format and language")).toBeInTheDocument();
+    expect(container.textContent).not.toMatch(/null|undefined|Views at the same completed window/);
+    expect(screen.getByTestId("calibration-group")).toHaveTextContent("Higher-scoring: median n/a views (0) · Lower-scoring: median 200 views (1)");
+  });
+
+  it("says in plain words why videos were left out, including the two coverage reasons", async () => {
+    body = {
+      ...INSUFFICIENT_CALIBRATION,
+      excluded: {
+        not_ownership_verified: 0, missing_format_or_language: 0, score_not_measured: 1, no_completed_snapshot: 0,
+        coverage_unknown: 2, window_under_24_hours: 3, some_future_reason: 1,
+      },
+    };
+    const { container } = renderCard();
+
+    expect(
+      await screen.findByText(
+        "Left out: 1 score not measured · 2 with a snapshot that does not say how many hours it covers · 3 Shorts whose snapshot covers less than 24 hours · 1 some future reason",
+      ),
+    ).toBeInTheDocument();
+    // No raw key reaches the page.
+    expect(container.textContent).not.toMatch(/coverage_unknown|window_under_24_hours|some_future_reason/);
+  });
+
   it("shows a failed or empty response as unavailable, not as a verdict", async () => {
     body = {};
     renderCard();

@@ -10,6 +10,7 @@ import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/component
 import { EvidenceChip } from "@/components/common/EvidenceChip";
 import { OptionSelect } from "@/components/common/OptionSelect";
 import { FormatPicker, formatConsequence } from "./FormatPicker";
+import { TargetChannelField } from "./TargetChannelField";
 import { useMediaQuery } from "@/hooks/useMediaQuery";
 import {
   LANGUAGE_OPTIONS,
@@ -20,6 +21,7 @@ import {
   VOICE_OVER_OPTIONS,
 } from "@/lib/creatorConstants";
 import { rememberFormat, setupSummary, summaryParts } from "@/lib/creatorFormat";
+import { rememberTargetChannel } from "@/lib/targetChannel";
 import { isFormatChoice, type CreatorFormValues } from "@/schemas/creator";
 
 type Form = UseFormReturn<CreatorFormValues>;
@@ -122,6 +124,63 @@ function detailGroups(short: boolean): DetailGroup[] {
 
 const DETAIL_FIELDS = detailGroups(true).flatMap((group) => group.fields.map((field) => field.name));
 
+/** The creator's own text for the package shaped to their channel, in a card of its own. */
+const CHANNEL_PACKAGE_FIELDS: DetailField[] = [
+  {
+    name: "title_ideas",
+    label: "Your own title ideas",
+    kind: "area",
+    hint: "One per line. They are checked against the channel's rules and listed first when they follow them.",
+  },
+  {
+    name: "tag_ideas",
+    label: "Your own tags",
+    kind: "area",
+    hint: "Tags you already checked, separated by commas. They come first; the app fills the places that are left.",
+  },
+  {
+    name: "description_line",
+    label: "Who is this video for?",
+    kind: "text",
+    hint: "One line for the description, in your words. Hashtags written at the end of it are used as your own hashtags in the description.",
+    maxLength: 300,
+  },
+  {
+    name: "keep_back",
+    label: "Keep back (do not name)",
+    kind: "text",
+    placeholder: "his mother, Kabir, the call",
+    hint: "People or things the title, description, tags and hashtags must not name, separated by commas. Sentences of the written description that name them are left out; your own lines are not changed.",
+    maxLength: 300,
+  },
+  {
+    name: "uploads_per_day",
+    label: "Uploads per day",
+    kind: "text",
+    placeholder: "Empty: the channel's usual number",
+    hint: "How many videos a day you publish on this channel; used for the posting-time plan.",
+    maxLength: 1,
+  },
+  {
+    name: "description_facts",
+    label: "Facts for the description",
+    kind: "area",
+    hint: "For fact videos: the plain facts, as they are said in the video.",
+  },
+  {
+    name: "sources",
+    label: "Sources",
+    kind: "area",
+    hint: "Where the facts come from. Shown after 'Sources:' in the description.",
+  },
+  {
+    name: "credits",
+    label: "Credits for this video",
+    kind: "area",
+    hint: "Voice, music and licence lines. When empty, the footer saved in Settings is used.",
+  },
+];
+
 function isFilled(name: FieldName, value: unknown): boolean {
   // Title style always has a value; only a change from the default is the creator's.
   if (name === "title_style") return Boolean(value) && value !== "balanced";
@@ -183,7 +242,7 @@ function DetailInput({ form, field }: { form: Form; field: DetailField }) {
           id={field.name}
           placeholder={field.placeholder}
           maxLength={field.maxLength}
-          inputMode={field.name === "duration_seconds" ? "numeric" : undefined}
+          inputMode={field.name === "duration_seconds" || field.name === "uploads_per_day" ? "numeric" : undefined}
           aria-invalid={Boolean(error)}
           aria-describedby={describedBy}
           {...form.register(field.name)}
@@ -238,14 +297,74 @@ function Section({ title, children, className }: { title?: string; children: Rea
 }
 
 /**
+ * A closed card of optional fields that says how many are filled. An invalid
+ * field must be visible, so the card opens on its own when one has an error.
+ */
+function OptionalCard({
+  form,
+  title,
+  description,
+  fields,
+  children,
+}: {
+  form: Form;
+  title: string;
+  description: string;
+  /** Every field inside, for the count and the errors. */
+  fields: FieldName[];
+  children: React.ReactNode;
+}) {
+  const [wanted, setWanted] = useState(false);
+  const filled = fields.filter((name) => isFilled(name, form.watch(name))).length;
+  const open = wanted || fields.some((name) => form.formState.errors[name]);
+
+  return (
+    <Collapsible open={open} onOpenChange={setWanted}>
+      <section className="overflow-hidden rounded-2xl border border-border bg-card shadow-card">
+        <CollapsibleTrigger asChild>
+          <button
+            type="button"
+            className="flex w-full items-center justify-between gap-3 px-4 py-3.5 text-left transition-colors hover:bg-accent/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring sm:px-5"
+          >
+            <span className="min-w-0 space-y-0.5">
+              <span className="flex flex-wrap items-center gap-2">
+                <span className="font-display text-base font-semibold text-foreground">{title}</span>
+                <EvidenceChip tone={filled ? "ok" : "neutral"}>{filled ? `${filled} filled` : "None filled"}</EvidenceChip>
+              </span>
+              <span className="block max-w-prose text-[0.8125rem] leading-relaxed text-muted-foreground">
+                {description}
+              </span>
+            </span>
+            <ChevronDown
+              className={cn("size-4 shrink-0 text-muted-foreground transition-transform duration-200", open && "rotate-180")}
+              aria-hidden="true"
+            />
+          </button>
+        </CollapsibleTrigger>
+        <CollapsibleContent>
+          <div className="space-y-6 border-t border-border p-4 sm:p-5">{children}</div>
+        </CollapsibleContent>
+      </section>
+    </Collapsible>
+  );
+}
+
+/**
  * Why Generate can't run yet, in words, or null when it can. The button is
  * disabled rather than left to fail, so the reason is shown beside it.
  */
-export function generateBlocker(values: Pick<CreatorFormValues, "script" | "format_choice">): string | null {
+export function generateBlocker(
+  values: Pick<CreatorFormValues, "script" | "format_choice"> &
+    Partial<Pick<CreatorFormValues, "target_channel_mode" | "target_channel">>,
+): string | null {
   const script = String(values.script ?? "");
   if (!script.trim()) return "Add your script or idea to generate a package.";
   if (!isFormatChoice(values.format_choice)) return "Choose what you're making first.";
   if (script.length > SCRIPT_LIMIT) return "Shorten the script to 12,000 characters or fewer.";
+  // Without a name the run would quietly use the connected channel's history.
+  if (values.target_channel_mode === "other" && !String(values.target_channel ?? "").trim()) {
+    return "Name the channel this video is for, or choose your connected channel.";
+  }
   return null;
 }
 
@@ -268,16 +387,12 @@ export function SetupScreen({
   /** Set when a result exists, so editing can be abandoned without losing it. */
   onBackToResults?: () => void;
 }) {
-  const [detailsOpen, setDetailsOpen] = useState(false);
   // Tailwind's xl: wide enough for the form and a summary panel side by side.
   const wide = useMediaQuery("(min-width: 80rem)");
   const values = form.watch();
   const short = values.format_choice === "short";
   const groups = detailGroups(short);
-  const filled = DETAIL_FIELDS.filter((name) => isFilled(name, values[name])).length;
   const errors = form.formState.errors;
-  // An invalid optional field must be visible, so its group opens on its own.
-  const detailsError = DETAIL_FIELDS.some((name) => errors[name]);
   const blocker = generateBlocker(values);
   const scriptError = errors.script?.message;
   const script = values.script ?? "";
@@ -288,6 +403,15 @@ export function SetupScreen({
       rememberFormat({ format_choice: values.format_choice, long_type: values.long_type ?? "" });
     }
   }, [values.format_choice, values.long_type]);
+
+  // So does the channel it is for: a run of videos is usually for the same one.
+  useEffect(() => {
+    if (values.target_channel_mode !== "connected" && values.target_channel_mode !== "other") return;
+    rememberTargetChannel({
+      target_channel_mode: values.target_channel_mode,
+      target_channel: values.target_channel ?? "",
+    });
+  }, [values.target_channel_mode, values.target_channel]);
 
   const languageFields = (stacked: boolean) => (
     <div className={cn("grid gap-4", stacked ? "" : "sm:grid-cols-3")}>
@@ -425,55 +549,48 @@ export function SetupScreen({
         </div>
       </Section>
 
+      <Section>
+        <TargetChannelField form={form} />
+      </Section>
+
       {wide ? null : <Section title="Language and region">{languageFields(false)}</Section>}
 
-      <Collapsible open={detailsOpen || detailsError} onOpenChange={setDetailsOpen}>
-        <section className="overflow-hidden rounded-2xl border border-border bg-card shadow-card">
-          <CollapsibleTrigger asChild>
-            <button
-              type="button"
-              className="flex w-full items-center justify-between gap-3 px-4 py-3.5 text-left transition-colors hover:bg-accent/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring sm:px-5"
-            >
-              <span className="min-w-0 space-y-0.5">
-                <span className="flex flex-wrap items-center gap-2">
-                  <span className="font-display text-base font-semibold text-foreground">More details (optional)</span>
-                  <EvidenceChip tone={filled ? "ok" : "neutral"}>
-                    {filled ? `${filled} filled` : "None filled"}
-                  </EvidenceChip>
-                </span>
-                <span className="block max-w-prose text-[0.8125rem] leading-relaxed text-muted-foreground">
-                  {short
-                    ? "Quote text, visuals, voice-over and length first. Anything you add is labelled as yours; the rest is inferred."
-                    : "Audience, proof, thumbnail and rules. Anything you add is labelled as yours; the rest is inferred."}
-                </span>
-              </span>
-              <ChevronDown
-                className={cn(
-                  "size-4 shrink-0 text-muted-foreground transition-transform duration-200",
-                  (detailsOpen || detailsError) && "rotate-180",
-                )}
-                aria-hidden="true"
-              />
-            </button>
-          </CollapsibleTrigger>
-          <CollapsibleContent>
-            <div className="space-y-6 border-t border-border p-4 sm:p-5">
-              {groups.map((group) => (
-                <fieldset key={group.key} className="space-y-3" data-testid={`details-${group.key}`}>
-                  <legend className="mb-3 text-xs font-semibold uppercase tracking-[0.12em] text-muted-foreground">
-                    {group.title}
-                  </legend>
-                  <div className="grid gap-4 sm:grid-cols-2">
-                    {group.fields.map((field) => (
-                      <DetailInput key={field.name} form={form} field={field} />
-                    ))}
-                  </div>
-                </fieldset>
+      <OptionalCard
+        form={form}
+        title="More details (optional)"
+        description={
+          short
+            ? "Quote text, visuals, voice-over and length first. Anything you add is labelled as yours; the rest is inferred."
+            : "Audience, proof, thumbnail and rules. Anything you add is labelled as yours; the rest is inferred."
+        }
+        fields={DETAIL_FIELDS}
+      >
+        {groups.map((group) => (
+          <fieldset key={group.key} className="space-y-3" data-testid={`details-${group.key}`}>
+            <legend className="mb-3 text-xs font-semibold uppercase tracking-[0.12em] text-muted-foreground">
+              {group.title}
+            </legend>
+            <div className="grid gap-4 sm:grid-cols-2">
+              {group.fields.map((field) => (
+                <DetailInput key={field.name} form={form} field={field} />
               ))}
             </div>
-          </CollapsibleContent>
-        </section>
-      </Collapsible>
+          </fieldset>
+        ))}
+      </OptionalCard>
+
+      <OptionalCard
+        form={form}
+        title="For your channel package (optional)"
+        description="Your own title ideas, description lines and posting plan. They are used for the package shaped to your channel. The app makes that package only for a channel it has saved rules for; for any other channel, what you write here is not used."
+        fields={CHANNEL_PACKAGE_FIELDS.map((field) => field.name)}
+      >
+        <div className="grid gap-4 sm:grid-cols-2">
+          {CHANNEL_PACKAGE_FIELDS.map((field) => (
+            <DetailInput key={field.name} form={form} field={field} />
+          ))}
+        </div>
+      </OptionalCard>
 
       {wide ? null : howItWorks}
 

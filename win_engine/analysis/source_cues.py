@@ -206,13 +206,40 @@ def denied_before(prefix: str, *, window: int = 2) -> bool:
     )
 
 
-def stated_duration(brief: dict[str, Any]) -> float | None:
-    """The video's length in seconds when the creator stated it, else None."""
+def length_seconds(value: Any) -> float | None:
+    """A length as seconds: 38, "38", "38 seconds", "38s", "2 minutes", "1:30"."""
 
-    seconds = optional_number(brief.get("duration_seconds"))
+    if isinstance(value, bool):
+        return None
+    seconds = optional_number(value)
+    if seconds is not None or not isinstance(value, str):
+        return seconds
+    text = value.strip().casefold()
+    clock = re.fullmatch(r"(\d{1,2}):(\d{2})", text)
+    if clock:
+        return float(int(clock.group(1)) * 60 + int(clock.group(2)))
+    match = re.fullmatch(r"(\d+(?:\.\d+)?)\s*(s|sec|secs|seconds?|m|min|mins|minutes?)\.?", text)
+    if not match:
+        return None
+    return float(match.group(1)) * (60.0 if match.group(2).startswith("m") else 1.0)
+
+
+def stated_duration(brief: dict[str, Any]) -> float | None:
+    """The video's length in seconds when the creator stated it, else None.
+
+    A length typed with its unit ("38 seconds") is as much a statement as a
+    bare number: it used to be unreadable, so the video was not seen as a
+    Short and its fixed tags were dropped as filler.
+    """
+
+    if not isinstance(brief, dict):
+        return None
+    seconds = length_seconds(brief.get("duration_seconds"))
     if seconds is None or seconds <= 0:
         return None
-    source = ((brief.get("field_provenance") or {}).get("duration_seconds") or {}).get("source")
+    provenance = brief.get("field_provenance")
+    noted = provenance.get("duration_seconds") if isinstance(provenance, dict) else None
+    source = noted.get("source") if isinstance(noted, dict) else None
     # A number read out of the script ("microwave it for 90 seconds") is not the video's length.
     return seconds if source in (None, "creator_supplied") else None
 
@@ -228,7 +255,7 @@ def is_short_video(script: Any = "", creator_brief: dict[str, Any] | None = None
     category ("quotes") never does.
     """
 
-    brief = creator_brief or {}
+    brief = creator_brief if isinstance(creator_brief, dict) else {}
     key = format_key(brief.get("video_format"))
     if key in _SHORT_FORMATS:
         return True
@@ -241,6 +268,36 @@ def is_short_video(script: Any = "", creator_brief: dict[str, Any] | None = None
     if has_short_cue(f"{normalize_unicode(brief.get('video_format'))}\n{source}"):
         return True
     return looks_like_standalone_quote(source, brief.get("visual_requirements"))
+
+
+def stated_format(brief: dict[str, Any]) -> str:
+    """The format the creator chose, as a key, else "".
+
+    A brief built from a request that names no format holds a guessed one
+    ("talking_head" for any script); a guess is not a statement.
+    """
+
+    if not isinstance(brief, dict):
+        return ""
+    provenance = brief.get("field_provenance")
+    noted = provenance.get("video_format") if isinstance(provenance, dict) else None
+    source = noted.get("source") if isinstance(noted, dict) else None
+    return format_key(brief.get("video_format")) if source in (None, "creator_supplied") else ""
+
+
+def is_known_long_video(creator_brief: dict[str, Any] | None) -> bool:
+    """Whether the creator said the video is long: a stated length over three minutes, else a long-form format.
+
+    The stated length is read first here: a 25-second video sent as a "story"
+    is not known to be long. With neither a length nor a chosen format the
+    answer is False, because nothing was said.
+    """
+
+    brief = creator_brief if isinstance(creator_brief, dict) else {}
+    seconds = stated_duration(brief)
+    if seconds is not None:
+        return seconds > SHORTS_MAX_SECONDS
+    return stated_format(brief) in _LONG_FORM_FORMATS
 
 
 def is_short_duration(seconds: Any) -> bool | None:
@@ -311,7 +368,7 @@ def source_quote(script: Any = "", creator_brief: dict[str, Any] | None = None) 
     without one the source is read the same way the brief reads it.
     """
 
-    brief = creator_brief or {}
+    brief = creator_brief if isinstance(creator_brief, dict) else {}
     if "exact_quote" in brief:
         return normalize_unicode(brief.get("exact_quote"))
     text = str(brief.get("content") or script or "")

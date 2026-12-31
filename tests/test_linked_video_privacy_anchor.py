@@ -15,6 +15,7 @@ from cryptography.fernet import Fernet
 
 from win_engine.core.config import Settings
 from win_engine.feedback.history_store import HistoryStore, window_covered_hours
+from win_engine.feedback.migrations import ClosingConnection
 from win_engine.integrations import youtube_channel
 from win_engine.integrations.youtube_channel import YouTubeChannelService
 
@@ -190,7 +191,7 @@ class PrivateToPublicAnchorTests(unittest.TestCase):
             source_start_date="2026-08-01", source_end_date="2026-08-02",
         )
         self._go_public()
-        with sqlite3.connect(self.db_path) as connection:
+        with sqlite3.connect(self.db_path, factory=ClosingConnection) as connection:
             connection.execute(
                 "UPDATE published_video_links SET published_at = ?, youtube_metadata_json = ? WHERE id = ?",
                 (WENT_PUBLIC.isoformat(), json.dumps(self._owner_metadata()), self.link_id),
@@ -235,7 +236,7 @@ class PrivateToPublicAnchorTests(unittest.TestCase):
             source_start_date="2026-08-01", source_end_date="2026-08-02",
         )
         self._go_public()
-        with sqlite3.connect(self.db_path) as connection:
+        with sqlite3.connect(self.db_path, factory=ClosingConnection) as connection:
             connection.execute(
                 "UPDATE published_video_links SET published_at = ?, youtube_metadata_json = ? WHERE id = ?",
                 (WENT_PUBLIC.isoformat(), json.dumps(self._owner_metadata()), self.link_id),
@@ -263,7 +264,7 @@ class PrivateToPublicAnchorTests(unittest.TestCase):
             "privatevid1", 168, views=9000, snapshot_window="7d", snapshot_status="complete",
             source_start_date="2026-08-05", source_end_date="2026-08-12",
         )
-        with sqlite3.connect(self.db_path) as connection:
+        with sqlite3.connect(self.db_path, factory=ClosingConnection) as connection:
             # Hours stored from the old time on 24h; 7d has none, as legacy rows.
             connection.execute(
                 "UPDATE video_performance_snapshots SET covered_hours = 99 WHERE snapshot_window = '24h'"
@@ -279,7 +280,7 @@ class PrivateToPublicAnchorTests(unittest.TestCase):
         self.assertEqual(set(self._windows()), {"24h", "7d"})
         self.assertEqual(self.store.completed_evidence_snapshot("privatevid1", "24h")["views"], 2400)
         # Only the hours they cover follow the new time, where any were stored.
-        with sqlite3.connect(self.db_path) as connection:
+        with sqlite3.connect(self.db_path, factory=ClosingConnection) as connection:
             stored_hours = dict(connection.execute(
                 "SELECT snapshot_window, covered_hours FROM video_performance_snapshots"
             ).fetchall())

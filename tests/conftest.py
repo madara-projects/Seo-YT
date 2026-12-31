@@ -27,6 +27,10 @@ os.environ["WIN_ENGINE_ALLOWED_HOSTS"] = "127.0.0.1,localhost,::1,testserver"
 os.environ["WIN_ENGINE_DATABASE_PATH"] = os.path.join(tempfile.mkdtemp(prefix="win-engine-tests-"), "tests.db")
 os.environ["WIN_ENGINE_CLOUD_SYNC_ENABLED"] = "false"
 os.environ["WIN_ENGINE_SNAPSHOT_COLLECTOR_ENABLED"] = "false"
+# An app started by a test would otherwise write a scheduled backup beside the
+# test's database, still copying while the test deletes its folder. The
+# scheduler's own tests turn it on with their own settings.
+os.environ["WIN_ENGINE_BACKUP_INTERVAL_HOURS"] = "0"
 
 _LOCAL_HOSTS = {"127.0.0.1", "::1", "localhost"}
 _real_connect = socket.socket.connect
@@ -79,3 +83,63 @@ def fresh_gemini_provider_health():
     gemini_client.reset_provider_health()
     yield
     gemini_client.reset_provider_health()
+
+
+def pytest_configure(config):
+    config.addinivalue_line(
+        "markers", "real_fidelity_review: run the real model review (llm.fidelity_judge) instead of the test default.")
+
+
+def supportive_review(*, script, creator_brief, titles, description, thumbnail_texts, language,
+                      tags=None, hashtags=None, thumbnail_titles=None):
+    """A model review that read every item and supported it, quoting the script. No request is made.
+
+    The tags and hashtags the package stage sends (plan 8.1) are read too and
+    none is called irrelevant.
+    """
+
+    from win_engine.llm import fidelity_judge
+
+    items = [
+        {"kind": item["kind"], "text": item["text"], "verdict": "supported", "claim": "", "reason": "",
+         "source_span": "", "span_verified": True}
+        for item in fidelity_judge._collect_items(titles, description, thumbnail_texts)
+    ]
+    return {"status": "reviewed", "reason": "", "model": "test-reviewer", "items": items,
+            "irrelevant_tags": [], "irrelevant_hashtags": [],
+            "provider_call": {"status": "not_attempted", "attempts": 0, "retries": 0, "retry_reasons": []}}
+
+
+# The judge's own tests call the real function.
+_REAL_REVIEW_MODULES = ("test_v3_judge_",)
+
+
+@pytest.fixture(autouse=True)
+def default_fidelity_review(request, monkeypatch):
+    """What the model review of a package's final copy answers when a test does not say.
+
+    The real review is one Gemini request, and tests never reach the network.
+    A test whose scenario has Gemini available gets a reviewer that read every
+    item and supported it, which is what a working model says of honest copy,
+    so the package's verdict shows what the deterministic checks found. With
+    Gemini unavailable the review is unavailable, exactly as in the app, and
+    no package is GREEN. A test that is about the review patches
+    ``fidelity_judge.review_package_fidelity`` itself (to reject, fail or
+    count calls) or carries the ``real_fidelity_review`` marker.
+    """
+
+    from win_engine.llm import fidelity_judge
+
+    name = request.module.__name__.rsplit(".", 1)[-1]
+    if name.startswith(_REAL_REVIEW_MODULES) or request.node.get_closest_marker("real_fidelity_review"):
+        yield
+        return
+
+    def review(**arguments):
+        if not gemini_client.is_available():
+            return {"status": "unavailable", "reason": "provider_not_configured", "model": None, "items": [],
+                    "provider_call": {"status": "not_attempted", "attempts": 0, "retries": 0, "retry_reasons": []}}
+        return supportive_review(**arguments)
+
+    monkeypatch.setattr(fidelity_judge, "review_package_fidelity", review)
+    yield

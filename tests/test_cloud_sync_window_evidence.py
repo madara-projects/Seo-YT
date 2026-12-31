@@ -10,6 +10,7 @@ import unittest
 from win_engine.core.config import Settings
 from win_engine.feedback.cloud_sync import CloudSyncService, _hash
 from win_engine.feedback.history_store import HistoryStore
+from win_engine.feedback.migrations import ClosingConnection
 
 UPDATED_AT = "2026-08-28T10:00:00+00:00"
 METADATA = {"title": "Captured title", "tags": ["alpha", "beta"], "description": "Captured description"}
@@ -40,7 +41,7 @@ class CloudSyncWindowEvidenceTests(unittest.TestCase):
             source_start_date="2026-08-01", source_end_date="2026-08-02")
         # The coverage and metadata the capture stored, set directly so the test
         # holds whatever the capture computes.
-        with sqlite3.connect(self.source_store.database_path) as connection:
+        with sqlite3.connect(self.source_store.database_path, factory=ClosingConnection) as connection:
             connection.execute(
                 "UPDATE video_performance_snapshots SET covered_hours = 36, metadata_json = ? WHERE youtube_video_id = ?",
                 (json.dumps(METADATA), "video-1"),
@@ -68,12 +69,12 @@ class CloudSyncWindowEvidenceTests(unittest.TestCase):
                 pass
 
     def _payload(self):
-        with sqlite3.connect(self.source_store.database_path) as connection:
+        with sqlite3.connect(self.source_store.database_path, factory=ClosingConnection) as connection:
             return self.source._package_payload(connection, self.run_id)
 
     def _remote_row(self, *, revision=1, mutate=None):
         payload = self._payload()
-        with sqlite3.connect(self.source_store.database_path) as connection:
+        with sqlite3.connect(self.source_store.database_path, factory=ClosingConnection) as connection:
             sync_uuid = connection.execute(
                 "SELECT sync_uuid FROM cloud_sync_packages WHERE analysis_run_id=?", (self.run_id,)
             ).fetchone()[0]
@@ -82,7 +83,7 @@ class CloudSyncWindowEvidenceTests(unittest.TestCase):
         return (sync_uuid, "device-a", revision, _hash(payload), json.dumps(payload), UPDATED_AT, None)
 
     def _local_window(self):
-        with sqlite3.connect(self.store.database_path) as connection:
+        with sqlite3.connect(self.store.database_path, factory=ClosingConnection) as connection:
             return connection.execute(
                 """SELECT views, covered_hours, metadata_json, snapshot_status FROM video_performance_snapshots
                    WHERE youtube_video_id = 'video-1' AND snapshot_window = '24h'"""
@@ -100,7 +101,7 @@ class CloudSyncWindowEvidenceTests(unittest.TestCase):
         self.assertEqual(snapshot["uploaded_metadata"], METADATA)
 
     def test_a_window_without_coverage_or_metadata_keeps_its_older_payload_shape(self):
-        with sqlite3.connect(self.source_store.database_path) as connection:
+        with sqlite3.connect(self.source_store.database_path, factory=ClosingConnection) as connection:
             connection.execute("UPDATE video_performance_snapshots SET covered_hours = NULL, metadata_json = NULL")
         snapshot = self._payload()["linked_video"]["snapshots"][0]
         self.assertNotIn("covered_hours", snapshot)
@@ -135,7 +136,7 @@ class CloudSyncWindowEvidenceTests(unittest.TestCase):
 
         # Established local evidence is never replaced.
         local_metadata = {"title": "Local title", "tags": ["local"], "description": ""}
-        with sqlite3.connect(self.store.database_path) as connection:
+        with sqlite3.connect(self.store.database_path, factory=ClosingConnection) as connection:
             connection.execute("UPDATE video_performance_snapshots SET covered_hours = 30, metadata_json = ?",
                                (json.dumps(local_metadata),))
         self.service._pull(_PullRemote([self._remote_row(revision=3)]))

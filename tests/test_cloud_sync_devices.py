@@ -11,6 +11,7 @@ from win_engine.core.config import Settings
 from win_engine.feedback.audit_experiment_store import AuditExperimentStore
 from win_engine.feedback.cloud_sync import CloudSyncService
 from win_engine.feedback.history_store import HistoryStore
+from win_engine.feedback.migrations import ClosingConnection
 
 
 class FakeCloud:
@@ -128,7 +129,7 @@ class TwoDeviceSyncTests(unittest.TestCase):
         return {run["query"]: run["id"] for run in store.history_runs()}
 
     def _query(self, store, sql, params=()):
-        with sqlite3.connect(store.database_path) as connection:
+        with sqlite3.connect(store.database_path, factory=ClosingConnection) as connection:
             return connection.execute(sql, params).fetchall()
 
     def _revisions(self):

@@ -75,7 +75,7 @@ test.describe("AI Shorts", () => {
 
     await page.getByLabel("Quote").fill(QUOTE);
     await expect(write).toBeEnabled();
-    await expect(page.getByText("Uses up to 6 Gemini calls. No YouTube Data API quota; tags are checked against free YouTube search suggestions.")).toBeVisible();
+    await expect(page.getByText("Uses up to 7 Gemini calls. No YouTube Data API quota; tags are checked against free YouTube search suggestions.")).toBeVisible();
     await write.click();
 
     const header = page.getByRole("region", { name: "This AI Short" });

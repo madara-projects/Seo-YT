@@ -1,0 +1,334 @@
+{
+ "_about": "Six real packages the app produced on 24 Dec 2026 (runs 100-105, app 0.14.0): the titles it shipped in the order it shipped them, the thumbnail lines and reasons it shipped, and the creator briefs. Used by tests/test_v3r2_*.py.",
+ "runs": {
+  "chennai-snow": {
+   "creator_brief": {
+    "content": "Imagine leaving footprints in snow, on Marina Beach. A December night in Chennai usually gets down to around twenty-two degrees Celsius. In this version, the air gets cold enough for snow. The first flakes vanish on the warm road. Then they start sticking to car roofs. If the cold holds, even the sand starts turning white. Then the warmth returns. And your snowman on Marina Beach is just a carrot in the sand.",
+    "topic": "imagine leaving footprints snow marina beach december night",
+    "target_audience": "people from Chennai and Tamil Nadu, and what if fans",
+    "viewer_promise": "See Marina Beach turn white for one Christmas",
+    "unique_angle": "Snow falls on Marina Beach, Chennai; it opens on a footprint in snow and ends on a carrot in the sand",
+    "proof": "",
+    "video_format": "youtube_shorts",
+    "title_style": "balanced",
+    "thumbnail_idea": "Snowman beside the Marina lighthouse: SNOW IN CHENNAI?",
+    "language": "english",
+    "region": "india",
+    "duration_seconds": 36.0,
+    "exact_quote": "",
+    "on_screen_text": "",
+    "voice_over": "present",
+    "visual_requirements": "Japanese woodblock print animation",
+    "factual_claims": "Chennai's average December minimum is about 22 C (India Meteorological Department).",
+    "claim_restrictions": "The snow is imaginary. Never suggest it really snowed or is forecast."
+   },
+   "titles": [
+    "What if you could leave footprints in the snow on Marina Beach?",
+    "Imagine a December night in Chennai cold enough for snow",
+    "What if it snowed on Marina Beach in Chennai?",
+    "Imagine a snowman left on Marina Beach after a cold December night",
+    "What if a December night in Chennai got cold enough for snow to stick?"
+   ],
+   "description": "Imagine leaving footprints in the snow on Marina Beach on a December night in Chennai.\n\nWhat if the air got cold enough for the sand to turn white?\n\n#Chennai #December #shorts",
+   "tags": [
+    "chennai december",
+    "christmas in chennai",
+    "snow in chennai",
+    "weather in chennai",
+    "marina beach chennai",
+    "yt",
+    "shorts"
+   ],
+   "hashtags": [
+    "#Chennai",
+    "#December",
+    "#shorts"
+   ],
+   "shipped_thumbnail_texts": [
+    "SNOW IN CHENNAI?",
+    "IMAGINE A DECEMBER NIGHT",
+    "WHAT IF IT SNOWED",
+    "IMAGINE A SNOWMAN LEFT",
+    "WHAT IF A DECEMBER NIGHT"
+   ],
+   "shipped_why_click": [
+    "It asks: “What if you could leave footprints in the snow on Marina Beach?” It keeps your angle's own words: “footprints”, “snow”, “Marina Beach”. The background (japanese woodblock print animation) sets the mood.",
+    "It keeps your angle's own words: “Chennai”, “snow”. The background (japanese woodblock print animation) sets the mood.",
+    "It asks: “What if it snowed on Marina Beach in Chennai?” It keeps your angle's own words: “snowed”, “Marina Beach”, “Chennai”. The background (japanese woodblock print animation) sets the mood.",
+    "It keeps your angle's own words: “Marina Beach”. The background (japanese woodblock print animation) sets the mood.",
+    "It asks: “What if a December night in Chennai got cold enough for snow to stick?” It keeps your angle's own words: “Chennai”, “snow”. The background (japanese woodblock print animation) sets the mood."
+   ]
+  },
+  "hide-and-seek": {
+   "creator_brief": {
+    "content": "I always hid in the same cupboard. You thought I was terrible at hide and seek. I left the door open a little. I liked how happy you sounded when you found me. I opened it again today. For a second, I almost said, I'm here. You didn't lose me. You just stopped looking for me.",
+    "topic": "you didn't lose me",
+    "target_audience": "people who lost a close childhood friend by growing apart",
+    "viewer_promise": "Feel understood if a friend slowly stopped looking for you",
+    "unique_angle": "As a boy he left the cupboard door open so his friend could find him; years later he opens the same cupboard and nobody is looking",
+    "proof": "",
+    "video_format": "youtube_shorts",
+    "title_style": "balanced",
+    "thumbnail_idea": "A strip of light on his crying face: NOBODY CAME LOOKING",
+    "language": "english",
+    "region": "global",
+    "duration_seconds": 29.0,
+    "exact_quote": "You didn't lose me. You just stopped looking for me.",
+    "on_screen_text": "You didn't lose me. You just stopped looking for me.",
+    "voice_over": "present",
+    "visual_requirements": "80s anime style animated Short",
+    "factual_claims": "",
+    "claim_restrictions": "Do not add facts, events, relationships, evidence, or outcomes not present in the creator source."
+   },
+   "titles": [
+    "You didn't lose me. You just stopped looking for me.",
+    "When a childhood friend stops searching for you.",
+    "If you grew apart from the person who used to find you.",
+    "The quiet distance of a childhood friendship fading away."
+   ],
+   "description": "You didn't lose me. You just stopped looking for me.\n\nWhen a childhood friendship slowly fades and they stop searching.\n\n#quotes #friendship #shorts",
+   "tags": [
+    "childhood friend quotes",
+    "growing apart from friends",
+    "losing a childhood friend",
+    "yt",
+    "shorts"
+   ],
+   "hashtags": [
+    "#quotes",
+    "#friendship",
+    "#shorts"
+   ],
+   "shipped_thumbnail_texts": [
+    "NOBODY CAME LOOKING",
+    "CHILDHOOD FRIEND STOPS SEARCHING",
+    "GREW APART",
+    "CHILDHOOD FRIENDSHIP FADING AWAY"
+   ],
+   "shipped_why_click": [
+    "It is the quote itself, word for word. The background (80s anime style animated Short) sets the mood.",
+    "It keeps your angle's own word: “friend”. The background (80s anime style animated Short) sets the mood.",
+    "It keeps your angle's own word: “find”. The background (80s anime style animated Short) sets the mood.",
+    ""
+   ]
+  },
+  "humans-disappeared": {
+   "creator_brief": {
+    "content": "If every human vanished, New York's subway could start flooding on a perfectly sunny day. Look at the tracks. Water seeps in, even when it isn't raining. On a typical day, the pumps pull out about thirteen million gallons. As parts of the power grid fail, and pumps shut down, that water starts to collect. Above ground, traffic lights go dark. Over the years, plants take root in cracks nobody comes back to seal. The city looked like it ran itself. Millions of people were keeping it that way.",
+    "topic": "every human vanished new york's subway could start",
+    "target_audience": "curious viewers who like what if and how cities work",
+    "viewer_promise": "See the hidden pumps that keep a city's subway dry",
+    "unique_angle": "New York's subway could flood on a sunny day, because pumps remove about 13 million gallons of water on a typical day",
+    "proof": "",
+    "video_format": "youtube_shorts",
+    "title_style": "balanced",
+    "thumbnail_idea": "Sunny street above a flooded station: NO HUMANS. NO PUMPS.",
+    "language": "english",
+    "region": "global",
+    "duration_seconds": 38.0,
+    "exact_quote": "",
+    "on_screen_text": "",
+    "voice_over": "present",
+    "visual_requirements": "Line-art cutaway animation",
+    "factual_claims": "New York City Transit pumps about 13 million gallons of water out of the subway on a regular day (MTA, November 2025).",
+    "claim_restrictions": "Say could start flooding. Do not give hours or days until it floods."
+   },
+   "titles": [
+    "Why New York subway pumps remove thirteen million gallons on a typical day",
+    "What if every human vanished and New York's subway flooded on a sunny day?",
+    "What happens to the New York subway when the power grid fails and pumps shut down?",
+    "How water seeps into New York subway tracks even when it isn't raining",
+    "What if nobody came back to seal the cracks in New York City?"
+   ],
+   "description": "If every human vanished, New York's subway could flood on a perfectly sunny day as the pumps shut down.\n\nWater seeps into the tracks even when it isn't raining, with thirteen million gallons removed on a typical day.\n\nWhat would happen to the city if millions of people weren't keeping it running?\n\n#newyork #subway #shorts",
+   "tags": [
+    "new york city",
+    "new york subway flooding",
+    "nyc subway water",
+    "power grid failure",
+    "city water pump",
+    "subway flooding",
+    "yt",
+    "shorts"
+   ],
+   "hashtags": [
+    "#newyork",
+    "#subway",
+    "#shorts"
+   ],
+   "shipped_thumbnail_texts": [
+    "NO HUMANS. NO PUMPS.",
+    "WHAT IF EVERY HUMAN VANISHED",
+    "NEW YORK SUBWAY",
+    "NEW YORK SUBWAY TRACKS",
+    "WHAT IF NOBODY CAME BACK"
+   ],
+   "shipped_why_click": [
+    "It keeps your angle's own words: “New York subway pumps remove”, “million gallons”, “typical day”. The background (line-art cutaway animation) sets the mood.",
+    "It asks: “What if every human vanished and New York's subway flooded on a sunny day?” It keeps your angle's own words: “New York's subway flooded”, “sunny day”. The background (line-art cutaway animation) sets the mood.",
+    "It asks: “What happens to the New York subway when the power grid fails and pumps shut down?” It keeps your angle's own words: “New York subway”, “pumps”. The background (line-art cutaway animation) sets the mood.",
+    "It keeps your angle's own words: “water”, “New York subway”. The background (line-art cutaway animation) sets the mood.",
+    "It asks: “What if nobody came back to seal the cracks in New York City?” It keeps your angle's own words: “New York”. The background (line-art cutaway animation) sets the mood."
+   ]
+  },
+  "im-good": {
+   "creator_brief": {
+    "content": "I can get the smile on, before the lift doors finish opening. You good? Yeah. I'm good. I used to hope someone would ask twice. Now I answer so fast, they barely get the chance. I'm not okay. I've just gotten really good at sounding like I am.",
+    "topic": "i'm not okay",
+    "target_audience": "people who say I'm good when they are not okay",
+    "viewer_promise": "Feel understood if you hide how you really feel",
+    "unique_angle": "A man's smile switches on before the lift doors open and falls when they close; at the end he smiles at an empty hallway",
+    "proof": "",
+    "video_format": "youtube_shorts",
+    "title_style": "balanced",
+    "thumbnail_idea": "Half his face smiling, half tired: I'M GOOD. NO, I'M NOT.",
+    "language": "english",
+    "region": "global",
+    "duration_seconds": 32.0,
+    "exact_quote": "I'm not okay. I've just gotten really good at sounding like I am.",
+    "on_screen_text": "I'm not okay. I've just gotten really good at sounding like I am.",
+    "voice_over": "present",
+    "visual_requirements": "80s anime style animated Short",
+    "factual_claims": "",
+    "claim_restrictions": "Do not add facts, events, relationships, evidence, or outcomes not present in the creator source."
+   },
+   "titles": [
+    "I'm not okay. I've just gotten really good at sounding like I am.",
+    "The heavy habit of pretending to be fine when you are not.",
+    "When you say you're good so fast they never get to ask twice.",
+    "Do you answer that you're good before anyone can ask twice?",
+    "I answer so fast now that nobody ever gets the chance to ask twice."
+   ],
+   "description": "I'm not okay. I've just gotten really good at sounding like I am.\n\nWhen answering you're good becomes second nature.\n\nDoes anyone ever ask you twice?\n\n#quotes #hope #shorts",
+   "tags": [
+    "pretending to be fine",
+    "fake smile",
+    "feeling understood",
+    "yt",
+    "shorts"
+   ],
+   "hashtags": [
+    "#quotes",
+    "#hope",
+    "#shorts"
+   ],
+   "shipped_thumbnail_texts": [
+    "I'M GOOD. NO, I'M NOT.",
+    "PRETENDING TO BE FINE",
+    "NEVER GET TO ASK",
+    "YOU'RE GOOD",
+    "NOBODY EVER GETS CHANCE"
+   ],
+   "shipped_why_click": [
+    "It is the quote itself, word for word. The background (80s anime style animated Short) sets the mood.",
+    "",
+    "It keeps the quote's own word: “good”. The background (80s anime style animated Short) sets the mood.",
+    "It asks: “Do you answer that you're good before anyone can ask twice?” It keeps the quote's own word: “good”. The background (80s anime style animated Short) sets the mood.",
+    ""
+   ]
+  },
+  "santa-32-years": {
+   "creator_brief": {
+    "content": "Give Santa a sleigh that can teleport. He'd still be late. Say he has thirty-one hours, and a billion doors to visit. That's about nine thousand deliveries every second. In the time it takes you to ring one doorbell, he's already through an entire neighbourhood. Now give him just one second at each door. Drop the gift. Move on. How long would that take? Almost thirty-two years. And that's with the sleigh parked.",
+    "topic": "give santa sleigh can teleport he'd still late",
+    "target_audience": "curious viewers who like quick maths and what if facts",
+    "viewer_promise": "See the simple maths that makes Santa impossible",
+    "unique_angle": "Even a teleporting Santa fails: one second at each of a billion doors takes almost 32 years",
+    "proof": "",
+    "video_format": "youtube_shorts",
+    "title_style": "balanced",
+    "thumbnail_idea": "Snowed-over parked sleigh: SANTA NEEDS 32 YEARS",
+    "language": "english",
+    "region": "global",
+    "duration_seconds": 31.0,
+    "exact_quote": "",
+    "on_screen_text": "",
+    "voice_over": "present",
+    "visual_requirements": "Paper pop-up animation",
+    "factual_claims": "Assuming 1 billion stops and 31 hours: about 9,000 deliveries a second. 1 billion seconds is about 31.7 years.",
+    "claim_restrictions": "1 billion stops is an assumption for the sum, not a real count of homes."
+   },
+   "titles": [
+    "What if Santa had a teleporting sleigh?",
+    "Why a teleporting Santa would still be late 🎅"
+   ],
+   "description": "Give Santa a sleigh that can teleport, and he'd still be late. See the simple math of a billion doors and a teleporting sleigh.\n\n#physics #HolidayPhysics #shorts",
+   "tags": [
+    "physics of santa",
+    "holiday physics",
+    "santa delivery math",
+    "yt",
+    "shorts"
+   ],
+   "hashtags": [
+    "#physics",
+    "#HolidayPhysics",
+    "#shorts"
+   ],
+   "shipped_thumbnail_texts": [
+    "WHAT IF SANTA HAD A TELEPORTING SLEIGH",
+    "SANTA WOULD STILL BE LATE"
+   ],
+   "shipped_why_click": [
+    "It asks: “What if Santa had a teleporting sleigh?” It keeps your angle's own words: “Santa”, “teleporting”. The background (paper pop-up animation) sets the mood.",
+    "It keeps your angle's own words: “teleporting Santa”. The background (paper pop-up animation) sets the mood."
+   ]
+  },
+  "two-cups": {
+   "creator_brief": {
+    "content": "I made yours first. Two sugars. I even turned the mug, so the chip was facing away from where you'd drink. Then I carried both cups to the table. I'd already set yours down, before I remembered. Christmas isn't lonely because I'm alone. It's lonely because you used to be here.",
+    "topic": "christmas isn't lonely because i'm alone",
+    "target_audience": "people missing someone at Christmas",
+    "viewer_promise": "Feel understood if someone is missing this Christmas",
+    "unique_angle": "On Christmas night he makes two cups out of habit, turns the chip away from where she drinks, then remembers she is gone",
+    "proof": "",
+    "video_format": "youtube_shorts",
+    "title_style": "balanced",
+    "thumbnail_idea": "One cup in front of an empty chair: I STILL MADE TWO CUPS",
+    "language": "english",
+    "region": "global",
+    "duration_seconds": 28.0,
+    "exact_quote": "Christmas isn't lonely because I'm alone. It's lonely because you used to be here.",
+    "on_screen_text": "Christmas isn't lonely because I'm alone. It's lonely because you used to be here.",
+    "voice_over": "present",
+    "visual_requirements": "80s anime style animated Short",
+    "factual_claims": "",
+    "claim_restrictions": "Do not add facts, events, relationships, evidence, or outcomes not present in the creator source."
+   },
+   "titles": [
+    "Christmas isn't lonely because I'm alone. It's lonely because you used to be here.",
+    "When Christmas hurts not because you're alone, but because they used to be here.",
+    "Making two cups out of habit because you used to be here for Christmas.",
+    "Do you still find yourself setting down two cups out of habit?"
+   ],
+   "description": "Christmas isn't lonely because I'm alone. It's lonely because you used to be here.\n\nFor anyone missing someone this Christmas.\n\n#quotes #loneliness #shorts",
+   "tags": [
+    "alone quotes",
+    "feeling alone quotes",
+    "loneliness quotes",
+    "missing a partner",
+    "missing someone",
+    "lonely christmas",
+    "yt",
+    "shorts"
+   ],
+   "hashtags": [
+    "#quotes",
+    "#loneliness",
+    "#shorts"
+   ],
+   "shipped_thumbnail_texts": [
+    "STILL MADE TWO CUPS",
+    "LONELY CHRISTMAS",
+    "MAKING TWO CUPS OUT",
+    "DOWN TWO CUPS OUT"
+   ],
+   "shipped_why_click": [
+    "It is the quote itself, word for word. The background (80s anime style animated Short) sets the mood.",
+    "It keeps the quote's own words: “Christmas”, “alone”, “used”. The background (80s anime style animated Short) sets the mood.",
+    "It keeps the quote's own words: “used”, “here”, “Christmas”. The background (80s anime style animated Short) sets the mood.",
+    "It asks: “Do you still find yourself setting down two cups out of habit?” It keeps your angle's own words: “two cups out”, “habit”. The background (80s anime style animated Short) sets the mood."
+   ]
+  }
+ }
+}

@@ -13,3 +13,36 @@ export function researchEvidence(data: unknown) {
     : "No comparable public results are available; retrieval count was not recorded.";
   return { retrieved, retained, summary };
 }
+
+/** What each research query was for, by the planner's `type` (analysis/research_planner). */
+const QUERY_TYPE_LABEL: Record<string, string> = {
+  primary: "Main topic",
+  exact_quote: "Exact quote",
+  quote_search: "Quote search",
+  related_concept: "Related idea",
+  secondary_topic: "Second topic",
+  viewer_problem: "Viewer problem",
+  entity: "Name",
+  local_language: "Local language",
+  format_context: "Format",
+};
+
+/**
+ * A research query's type in words. The planner also sends "intent:" followed
+ * by the viewer intent it read ("intent:curiosity"), which is shown as "Viewer
+ * intent: curiosity". A type this build does not know is spelled out, and a
+ * query with no type is just a query; no code is shown as it is stored.
+ */
+export function researchQueryLabel(type: unknown): string {
+  const raw = typeof type === "string" ? type.trim() : "";
+  if (!raw) return "Query";
+  const key = raw.toLowerCase();
+  if (key.startsWith("intent:")) {
+    const intent = key.slice("intent:".length).replaceAll("_", " ").trim();
+    return intent && intent !== "viewer" ? `Viewer intent: ${intent}` : "Viewer intent";
+  }
+  const known = QUERY_TYPE_LABEL[key];
+  if (known) return known;
+  const words = key.replace(/[_:]+/g, " ").trim();
+  return words ? words.charAt(0).toUpperCase() + words.slice(1) : "Query";
+}

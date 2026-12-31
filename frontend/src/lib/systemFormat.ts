@@ -32,6 +32,9 @@ const COLLECTOR_STATES: Record<string, StateLabel> = {
   "healthy/idle": { label: "Healthy", tone: "ok" },
   cooldown: { label: "Cooling down", tone: "warn" },
   error: { label: "Error", tone: "bad" },
+  // Google refused the saved sign-in (in Testing mode it expires after 7
+  // days). Retrying can't help, so the collector waits for a new connection.
+  reconnect_required: { label: "Waiting for reconnect", tone: "warn" },
 };
 
 function lookup(table: Record<string, StateLabel>, state: unknown): StateLabel {

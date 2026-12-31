@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import {
   Activity,
@@ -7,6 +7,7 @@ import {
   Cloud,
   CloudUpload,
   Database,
+  FileText,
   HardDrive,
   Info,
   Laptop,
@@ -30,20 +31,24 @@ import { Field, Inset, Panel } from "@/components/common/Panel";
 import { Meter } from "@/components/common/Meter";
 import { CardSkeleton, ErrorState, UnavailableNote } from "@/components/common/States";
 import { Button } from "@/components/ui/button";
+import { Textarea } from "@/components/ui/textarea";
 import {
   ChannelSetupNeeded,
   ConnectChannelCard,
   DisconnectChannelDialog,
   OAuthNoticeBanner,
+  ReconnectChannelNotice,
 } from "@/components/channel/ChannelConnection";
 import {
   useChannelStatus,
   useCloudSyncStatus,
+  useDescriptionFooter,
   useDisconnectChannel,
   useHealth,
   useLiveDiagnostics,
   useRefreshChannel,
   useRunCloudSync,
+  useSaveDescriptionFooter,
   useSettingsStatus,
 } from "@/hooks/useSystem";
 import { useOAuthReturnNotice } from "@/hooks/useOAuthReturn";
@@ -55,11 +60,13 @@ import { asArray, cn, formatNumber, UNAVAILABLE } from "@/lib/utils";
 import { formatBytes, formatUptime, initialOf, relativeTime, scheduledTime } from "@/lib/format";
 import { historyDate } from "@/lib/historyFormat";
 import { cloudSyncRunOutcome, cloudSyncState, collectorState, geminiFailureLabel } from "@/lib/systemFormat";
+import { FOOTER_MAX_LENGTH, footerLength } from "@/lib/descriptionFooter";
 import { useTheme } from "@/lib/theme";
 
 const SECTIONS = [
   { id: "channel", label: "YouTube channel", icon: Youtube },
   { id: "sync", label: "Cloud sync", icon: Cloud },
+  { id: "footer", label: "Description footer", icon: FileText },
   { id: "providers", label: "AI & data providers", icon: Bot },
   { id: "database", label: "Local database", icon: Database },
   { id: "collector", label: "Snapshot collector", icon: Radar },
@@ -130,11 +137,19 @@ function ChannelSection() {
   // A refresh the Channel page started counts too: both share one mutation key.
   const refreshing = useIsMutating({ mutationKey: mutationKeys.channelRefresh }) > 0;
   const disconnect = useDisconnectChannel();
+  const settings = useSettingsStatus();
   const [confirmOpen, setConfirmOpen] = useState(false);
 
   const data = status.data;
   const connected = Boolean(data?.connected);
   const title = data?.channel?.title || "YouTube channel";
+  // A stored token Google has since refused (expired or revoked) is not a
+  // connection: nothing can be read until the channel is connected again.
+  // Either status can report it first; the settings status is re-read every
+  // minute, the channel status only when something changes it.
+  const oauth = settings.data?.youtube_oauth;
+  const reconnect = connected && Boolean(data?.reconnect_required || oauth?.reconnect_required);
+  const failedAt = data?.auth_failed_at || oauth?.auth_failed_at || null;
 
   const onRefresh = async () => {
     try {
@@ -165,9 +180,15 @@ function ChannelSection() {
       aside={
         status.isPending ? null : (
           <EvidenceChip
-            tone={connected ? "ok" : data?.configured === false ? "warn" : "neutral"}
+            tone={reconnect ? "warn" : connected ? "ok" : data?.configured === false ? "warn" : "neutral"}
           >
-            {connected ? "Connected" : data?.configured === false ? "Setup needed" : "Not connected"}
+            {reconnect
+              ? "Reconnect needed"
+              : connected
+                ? "Connected"
+                : data?.configured === false
+                  ? "Setup needed"
+                  : "Not connected"}
           </EvidenceChip>
         )
       }
@@ -214,11 +235,16 @@ function ChannelSection() {
               </Field>
             </Inset>
           </dl>
+          {/* The same notice as the Channel page, with the connect action and the weekly-expiry cause. */}
+          {reconnect ? <ReconnectChannelNotice returnTo="/settings" refusedAt={failedAt} /> : null}
           <div className="flex flex-wrap gap-2">
-            <Button onClick={onRefresh} disabled={refreshing}>
-              <RefreshCw className={cn(refreshing && "animate-spin")} aria-hidden="true" />
-              {refreshing ? "Refreshing…" : "Refresh analytics"}
-            </Button>
+            {/* A refresh would only be refused again; connecting replaces the token. */}
+            {reconnect ? null : (
+              <Button onClick={onRefresh} disabled={refreshing}>
+                <RefreshCw className={cn(refreshing && "animate-spin")} aria-hidden="true" />
+                {refreshing ? "Refreshing…" : "Refresh analytics"}
+              </Button>
+            )}
             <Button variant="outline" asChild>
               <Link to="/channel">
                 View channel stats
@@ -369,6 +395,128 @@ function CloudSyncSection() {
   );
 }
 
+/** What a footer usually holds; shown as the empty field's placeholder. */
+const FOOTER_EXAMPLE =
+  'Piano: "Salamander Grand Piano V3" by Alexander Holm, licensed under CC BY 3.0 (https://creativecommons.org/licenses/by/3.0/)\nSubscribe for a new quote every week.';
+
+/**
+ * The channel footer: lines every upload needs (a music credit, a subscribe
+ * line, links). The server adds it to the end of each description when a
+ * package is copied or exported, and keeps it out of the quality checks, so a
+ * credit is never forgotten and never judged as generated text.
+ */
+function DescriptionFooterSection() {
+  const footer = useDescriptionFooter();
+  const save = useSaveDescriptionFooter();
+  const fieldId = useId();
+  const countId = useId();
+  // null until edited, so the field follows the saved footer once it loads.
+  const [draft, setDraft] = useState<string | null>(null);
+
+  const saved = footer.data?.footer ?? "";
+  const max =
+    typeof footer.data?.max_length === "number" && footer.data.max_length > 0
+      ? footer.data.max_length
+      : FOOTER_MAX_LENGTH;
+  const value = draft ?? saved;
+  // Counted as the server counts: an emoji is one character, not two.
+  const length = footerLength(value);
+  const over = length > max;
+  const changed = value !== saved;
+
+  const onChange = (next: string) => {
+    setDraft(next);
+    // An earlier failure is about the text before this edit.
+    if (save.isError || save.isSuccess) save.reset();
+  };
+
+  const onSave = async () => {
+    try {
+      const result = await save.mutateAsync(value);
+      // The field shows the footer as the server saved it (trimmed, "<" and ">" replaced).
+      setDraft(null);
+      toast.success(result?.footer ? "Description footer saved." : "Description footer removed.");
+    } catch (error) {
+      toast.error(formatApiError(error, "The description footer could not be saved."));
+    }
+  };
+
+  return (
+    <Panel
+      id="settings-footer"
+      className="scroll-mt-24"
+      icon={FileText}
+      title="Description footer"
+      description="Added to the end of every description you copy. It isn't part of the accuracy and rules check."
+      aside={
+        footer.isSuccess ? (
+          <EvidenceChip tone={saved ? "ok" : "neutral"}>{saved ? "In use" : "Not set"}</EvidenceChip>
+        ) : null
+      }
+    >
+      {footer.isPending ? (
+        <CardSkeleton rows={3} />
+      ) : footer.isError ? (
+        <ErrorState
+          message={apiErrorMessage(footer.error, "Could not load the description footer.")}
+          requestId={apiRequestId(footer.error)}
+          onRetry={() => void footer.refetch()}
+        />
+      ) : (
+        <div className="space-y-3">
+          <label htmlFor={fieldId} className="sr-only">
+            Description footer
+          </label>
+          <Textarea
+            id={fieldId}
+            value={value}
+            onChange={(event) => onChange(event.target.value)}
+            placeholder={FOOTER_EXAMPLE}
+            rows={5}
+            spellCheck
+            aria-describedby={countId}
+            aria-invalid={over || undefined}
+          />
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <p
+              id={countId}
+              className={cn("numeric text-xs", over ? "font-medium text-tone-bad" : "text-muted-foreground")}
+              data-testid="footer-count"
+            >
+              {formatNumber(length)} / {formatNumber(max)} characters
+              {over ? ` · ${formatNumber(length - max)} over the limit` : ""}
+            </p>
+            <div className="flex flex-wrap items-center gap-3">
+              <span role="status" className="text-xs text-muted-foreground">
+                {save.isPending
+                  ? ""
+                  : save.isSuccess && !changed
+                    ? "Saved"
+                    : changed
+                      ? "Unsaved changes"
+                      : footer.data?.updated_at
+                        ? `Last saved ${relativeTime(footer.data.updated_at)}`
+                        : ""}
+              </span>
+              <Button size="sm" onClick={onSave} disabled={!changed || over || save.isPending}>
+                {save.isPending ? "Saving…" : "Save footer"}
+              </Button>
+            </div>
+          </div>
+          {save.isError ? (
+            <p
+              role="alert"
+              className="rounded-xl border border-tone-bad-border bg-tone-bad-bg px-3.5 py-2.5 text-xs leading-relaxed text-foreground"
+            >
+              {formatApiError(save.error, "The description footer could not be saved.")}
+            </p>
+          ) : null}
+        </div>
+      )}
+    </Panel>
+  );
+}
+
 function ProviderTile({
   icon: Icon,
   name,
@@ -500,6 +648,7 @@ function ProvidersSection() {
   const gemini = providers.gemini ?? {};
   const providerHealth = gemini.provider_health ?? {};
   const researchHealth = gemini.research_provider_health;
+  const reviewThinkingLevel = typeof gemini.review_thinking_level === "string" ? gemini.review_thinking_level.trim() : "";
   const youtube = providers.youtube_data_api ?? {};
   const redisConfigured = Boolean(providers.redis?.configured);
   const cacheOk = health.data?.cache_ok;
@@ -551,6 +700,20 @@ function ProvidersSection() {
                     {providerHealth.last_failure_category
                       ? ` · last: ${geminiFailureLabel(providerHealth.last_failure_category)}`
                       : ""}
+                    {/*
+                      Read-only, and shown only when the status endpoint names them: the model that
+                      reviews the final copy (the writer's by default) and the level it is asked to think at.
+                    */}
+                    {gemini.review_model ? (
+                      <span className="block" data-testid="gemini-review-model">
+                        Review of the final copy:{" "}
+                        <code className="numeric text-foreground">{gemini.review_model}</code>
+                        {gemini.model && gemini.review_model === gemini.model ? " (the same model)" : ""}
+                        {reviewThinkingLevel ? (
+                          <span data-testid="gemini-review-thinking"> · thinking level {reviewThinkingLevel}</span>
+                        ) : null}
+                      </span>
+                    ) : null}
                     {researchHealth?.cooldown_active || researchHealth?.transient_failure_count ? (
                       <span className="block">
                         Research calls:{" "}
@@ -754,7 +917,9 @@ function CollectorSection() {
       ? "Automatic collection is disabled by configuration."
       : collector.state === "unconfigured"
         ? "No YouTube channel is connected, so the collector has nothing it may read: it only collects videos verified for your channel. Connect it above."
-        : collector.dry_run
+        : collector.state === "reconnect_required"
+          ? "Google refused the saved YouTube sign-in, so no snapshots are collected until the channel is connected again above. Collection then resumes on its own."
+          : collector.dry_run
           ? "Dry run: it plans which linked videos are due for a snapshot but makes no YouTube or Gemini calls and writes nothing."
           : collector.state === "error"
             ? `Collector error: ${collector.last_error || "the collector reported an error."}`
@@ -987,6 +1152,9 @@ export default function SettingsPage() {
           <div className="grid gap-5 2xl:grid-cols-2">
             <ChannelSection />
             <CloudSyncSection />
+            <div className="2xl:col-span-2">
+              <DescriptionFooterSection />
+            </div>
             <div className="2xl:col-span-2">
               <ProvidersSection />
             </div>

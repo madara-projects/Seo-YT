@@ -22,9 +22,11 @@ from google.auth.exceptions import RefreshError
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from win_engine.api.routes import router
+from win_engine.api.video_check_routes import router as video_check_router
 from win_engine.core.config import host_name
 from win_engine.core.logging import configure_logging
 from win_engine.core.rate_limit import InMemoryRateLimiter
+from win_engine.feedback.backup_scheduler import BackupScheduler
 from win_engine.feedback.cloud_sync import CloudSyncService
 from win_engine.feedback.history_store import DatabaseUnavailable, HistoryStore, RelinkWouldDeleteEvidence
 from win_engine.feedback.snapshot_collector import SnapshotCollector
@@ -42,7 +44,12 @@ _RECORD_ID = re.compile(r"/[\s+-]*\d[\d_.\s]*(?=/|$)")
 # Writes that spend YouTube quota, Gemini calls or a cloud round trip. They get
 # the stricter budget, shared by every record id on the same route.
 _COSTLY_PATHS = frozenset(
-    {"/analyze", "/diagnostics", "/api/demand/research", "/api/watchlist/channels", "/api/watchlist/videos", "/api/cloud-sync/run"}
+    {
+        "/analyze", "/diagnostics", "/api/demand/research", "/api/watchlist/channels", "/api/watchlist/videos",
+        "/api/cloud-sync/run", "/api/snapshot-collector/run",
+        # An uncached check of a published video spends up to 4 YouTube quota units.
+        "/api/video-check",
+    }
 )
 _COSTLY_SUFFIXES = ("/research", "/generate", "/demand-research", "/refresh", "/link-video", "/retention-probe")
 _SECURITY_HEADERS = {
@@ -163,6 +170,7 @@ def create_app() -> FastAPI:
     configure_logging(settings.log_level)
     collector = SnapshotCollector(settings)
     cloud_sync = CloudSyncService(settings)
+    backup_scheduler = BackupScheduler(settings)
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
@@ -172,13 +180,15 @@ def create_app() -> FastAPI:
             await asyncio.to_thread(HistoryStore, settings.database_path)
         except Exception as exc:
             logger.error("The database could not be prepared (%s); background work retries it on its schedule.", type(exc).__name__)
-        # Each run of either prepares the database first and, while it cannot,
-        # fails and waits for its next run, so both start either way.
+        # Each run of any of them prepares the database first and, while it
+        # cannot, fails and waits for its next run, so all start either way.
         collector.start()
         cloud_sync.start()
+        backup_scheduler.start()
         try:
             yield
         finally:
+            backup_scheduler.stop()
             cloud_sync.stop()
             collector.stop()
 
@@ -195,6 +205,7 @@ def create_app() -> FastAPI:
     )
     app.state.snapshot_collector = collector
     app.state.cloud_sync = cloud_sync
+    app.state.backup_scheduler = backup_scheduler
     # The interface is served by FastAPI itself, same-origin, so there is no
     # second frontend server in local or Docker runs. Its hashed assets are
     # mounted only when the bundle exists, so a checkout without a frontend
@@ -225,9 +236,10 @@ def create_app() -> FastAPI:
         limiter = costly_limiter if is_costly(request) else general_limiter
         allowed, retry_after = limiter.check(f"{client}:{request.method}:{route_template(request.url.path)}")
         if not allowed:
+            # The wait is in the body too, for a page that cannot read the header.
             return error_response(
                 request, 429, "rate_limit_exceeded", "Too many requests. Please retry shortly.",
-                headers={"Retry-After": str(retry_after)},
+                headers={"Retry-After": str(retry_after)}, details={"retry_after_seconds": int(retry_after)},
             )
         return await call_next(request)
 
@@ -299,7 +311,12 @@ def create_app() -> FastAPI:
 
     @app.exception_handler(YouTubeUnavailable)
     async def youtube_unavailable_handler(request: Request, exc: YouTubeUnavailable):
-        return error_response(request, exc.status_code, "youtube_unavailable", str(exc))
+        # A subclass may name a more exact code ("quota_exhausted" for a spent daily quota, which
+        # must not read as this app's own "rate_limit_exceeded"); the envelope stays the same.
+        return error_response(
+            request, exc.status_code, getattr(exc, "code", "youtube_unavailable"), str(exc),
+            details=getattr(exc, "details", None),
+        )
 
     @app.exception_handler(RelinkWouldDeleteEvidence)
     async def relink_conflict_handler(request: Request, exc: RelinkWouldDeleteEvidence):
@@ -324,4 +341,5 @@ def create_app() -> FastAPI:
         )
 
     app.include_router(router)
+    app.include_router(video_check_router)
     return app

@@ -26,6 +26,15 @@ class LearningAttributionProvenanceTests(base.ChannelLearningFixture):
             self.linked(views=views)
         return self.linked(views=900, title=title)
 
+    def as_writer_examples(self, summary: dict) -> str:
+        """The writer's block when the summary's top videos are handed to it as examples.
+
+        Since round 2 learning_summary leaves ``best_videos`` empty (the top
+        of a sorted list is not a pattern), so the writer's own wording of an
+        example's title and tags is checked by passing the same records in.
+        """
+        return self.prompt_block({**summary, "best_videos": summary["top_videos"]})
+
     @staticmethod
     def line_after(block: str, title: str) -> str:
         lines = block.splitlines()
@@ -40,11 +49,14 @@ class LearningAttributionProvenanceTests(base.ChannelLearningFixture):
         summary = learning_summary(self.path)
         # The video's numbers still count and still lead.
         self.assertEqual(summary["sample_size"], 10)
-        leader = summary["best_videos"][0]
+        leader = summary["top_videos"][0]
         self.assertEqual((leader["video_id"], leader["views"]), (video_id, 900))
         self.assertEqual((leader["title"], leader["actual_tags"], leader["title_attribution"]),
                          ("Confirmed original title", None, "assumed_unchanged"))
-        block = self.prompt_block(summary)
+        # Round 2: the summary itself sends the writer no example video.
+        self.assertEqual(summary["best_videos"], [])
+        self.assertNotIn("Confirmed original title", self.prompt_block(summary))
+        block = self.as_writer_examples(summary)
         self.assertIn('"Confirmed original title"', block)
         self.assertNotIn("new tag edited after old window", block)
         self.assertNotIn("Actual uploaded tags", block)
@@ -52,7 +64,7 @@ class LearningAttributionProvenanceTests(base.ChannelLearningFixture):
     def test_the_title_provenance_is_stated_for_each_example(self):
         video_id = self.leader("Confirmed original title")
         self.store_metadata(video_id, {"title": "Confirmed original title", "tags": ["new tag edited after old window"]})
-        block = self.prompt_block(learning_summary(self.path))
+        block = self.as_writer_examples(learning_summary(self.path))
         self.assertIn("Title provenance: assumed unchanged since linking (not observed during the measured window)",
                       self.line_after(block, "Confirmed original title"))
         self.assertNotIn("observed live", block)
@@ -64,10 +76,10 @@ class LearningAttributionProvenanceTests(base.ChannelLearningFixture):
         edited = {"observed_at": base.NOW.isoformat(), "title": "Edited later", "tags": ["edited tag"], "description": None}
         self.store_metadata(video_id, {"title": "Edited later", "tags": ["edited tag"], "observations": [original, edited]})
         summary = learning_summary(self.path)
-        leader = summary["best_videos"][0]
+        leader = summary["top_videos"][0]
         self.assertEqual((leader["video_id"], leader["title"], leader["actual_tags"], leader["title_attribution"]),
                          (video_id, "Original title", ["original tag"], "observed"))
-        block = self.prompt_block(summary)
+        block = self.as_writer_examples(summary)
         self.assertEqual(self.line_after(block, "Original title").strip(),
                          "Title provenance: observed live during the measured window.")
         self.assertIn("  Actual uploaded tags: original tag", block)
@@ -81,10 +93,10 @@ class LearningAttributionProvenanceTests(base.ChannelLearningFixture):
         self.set_snapshot(video_id, metadata_json=json.dumps(recorded))
         self.store_metadata(video_id, {"title": "Confirmed title", "tags": ["now"]})
         summary = learning_summary(self.path)
-        leader = summary["best_videos"][0]
+        leader = summary["top_videos"][0]
         self.assertEqual((leader["title"], leader["actual_tags"], leader["title_attribution"]),
                          ("Live at the time", ["then"], "observed"))
-        block = self.prompt_block(summary)
+        block = self.as_writer_examples(summary)
         self.assertIn("  Actual uploaded tags: then", block)
         self.assertNotIn("now", block.split("Actual uploaded tags:")[1].splitlines()[0])
 

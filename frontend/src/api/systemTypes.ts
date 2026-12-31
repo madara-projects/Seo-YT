@@ -27,6 +27,13 @@ export interface ProviderHealth {
 export interface GeminiDiagnostics {
   configured?: boolean;
   model?: string | null;
+  /** The model that reviews the final copy: `WIN_ENGINE_GEMINI_REVIEW_MODEL`, else the writer's model. Null when Gemini is not configured. */
+  review_model?: string | null;
+  /**
+   * The thinking level that review is asked for (`WIN_ENGINE_GEMINI_REVIEW_THINKING_LEVEL`:
+   * "minimal", "low", "medium", "high" or "xhigh"); null when unset or when Gemini is not configured.
+   */
+  review_thinking_level?: string | null;
   provider_health?: ProviderHealth;
   /** The research calls' own health, tracked apart from package writing. */
   research_provider_health?: ProviderHealth;
@@ -167,8 +174,22 @@ export interface SettingsStatus {
   };
   collector?: CollectorStatus;
   youtube_quota?: YouTubeQuota;
-  // `youtube_oauth` and `cloud_sync` are also sent, but Settings reads the
-  // channel and cloud sync from their own status endpoints, so they aren't typed.
+  /**
+   * The channel connection, every value null while the database can't be
+   * read. Settings reads the channel from its own status endpoint and takes
+   * only the reconnect state from here as well.
+   */
+  youtube_oauth?: {
+    configured?: boolean | null;
+    connected?: boolean | null;
+    channel_title?: string | null;
+    last_synced_at?: string | null;
+    /** Google refused the saved sign-in (expired or revoked): connect again. */
+    reconnect_required?: boolean | null;
+    /** When Google refused it, in UTC; null when no refusal is known. */
+    auth_failed_at?: string | null;
+  };
+  // `cloud_sync` is also sent, but Settings reads it from its own status endpoint.
 }
 
 /** `POST /diagnostics`: one live YouTube request (1 quota unit), so it runs on demand only. */
@@ -213,7 +234,16 @@ export interface LearningVideo {
   title?: string;
   published_at?: string;
   views?: number | null;
+  /** Views per covered day; an older name for `views_per_covered_day`. Not what a Short is ranked on. */
   views_per_day?: number | null;
+  views_per_covered_day?: number | null;
+  /**
+   * The measure this video was compared on: "window_total_views" for a Short,
+   * "views_per_covered_day" for a long video.
+   */
+  comparison_measure?: string;
+  /** The video's figure on that measure; null when its window cannot be compared. */
+  comparison_value?: number | null;
   average_view_percentage?: number | null;
   likes?: number | null;
   comments?: number | null;
@@ -223,15 +253,30 @@ export interface LearningVideo {
 
 export interface VideoLearning {
   sample_size?: number;
+  /** The videos ranked and compared: those whose window coverage is known. */
+  compared_sample_size?: number;
   connected_video_count?: number;
   linked_video_count?: number;
   confidence?: string;
   confidence_label?: string;
   learning_allowed?: boolean;
   snapshot_window?: string;
-  /** Empty until the sample reaches five and learning is allowed. */
+  /** The measure the cohort was compared on: a code, its words and why. */
+  comparison_measure?: "window_total_views" | "views_per_covered_day" | "mixed_formats" | string;
+  comparison_measure_label?: string;
+  comparison_measure_reason?: string;
+  /** True only when a stated attribute of the videos (title form, duration…) passed the chance test. */
+  pattern_found?: boolean;
+  /** Always empty today; an older sync held the top three here. Never shown as a pattern. */
   best_videos?: LearningVideo[];
   weakest_videos?: LearningVideo[];
+  /** The top of the compared list, as plain facts, and the label that says what they are. */
+  top_videos?: LearningVideo[];
+  top_videos_label?: string;
+  /** The newest compared videos, by date: examples, never a ranking. */
+  recent_videos?: LearningVideo[];
+  /** What `recent_videos` are, in words: "recent videos, no reliable pattern" and the like. */
+  examples_label?: string;
   recommendation?: string;
 }
 
@@ -255,7 +300,15 @@ export interface ChannelSyncData {
 
 export interface ChannelStatus {
   configured?: boolean;
+  /** A token is stored; it can still have been refused since (see `reconnect_required`). */
   connected?: boolean;
+  /**
+   * Google refused the saved sign-in, so nothing can be read until the channel
+   * is connected again. In Google's Testing mode this happens every 7 days.
+   */
+  reconnect_required?: boolean;
+  /** When Google refused it, in UTC; null when no refusal is known. */
+  auth_failed_at?: string | null;
   channel?: { id?: string; title?: string; connected_at?: string } | null;
   latest_sync?: { synced_at?: string; data?: ChannelSyncData } | null;
   setup_message?: string | null;

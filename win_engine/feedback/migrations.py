@@ -13,8 +13,16 @@ from pathlib import Path
 logger = logging.getLogger(__name__)
 
 
-CURRENT_SCHEMA_VERSION = 13
+CURRENT_SCHEMA_VERSION = 14
+# Backups taken before a migration, and scheduled ones (backup_scheduler), are
+# kept and pruned apart: a week of daily backups must never push out every
+# pre-migration copy, the way back from a migration that went wrong.
 _BACKUPS_KEPT = 10
+_SCHEDULED_BACKUPS_KEPT = 7
+# Scheduled backups are named "<stem>.backup-scheduled-<stamp>.sqlite3": the
+# same "<stem>.backup-*.sqlite3" pattern, so the Settings page's last-backup
+# time finds either kind.
+SCHEDULED_BACKUP_LABEL = "scheduled"
 # The pre-migration state is what a backup must preserve, so a migration that
 # is retried in the same process does not copy the whole database again.
 _BACKED_UP_PATHS: set[str] = set()
@@ -79,23 +87,45 @@ def _enable_wal(connection: sqlite3.Connection) -> None:
 
 def connect_managed(database_path: str, *, timeout: float = 10) -> sqlite3.Connection:
     connection = sqlite3.connect(database_path, timeout=timeout, factory=ClosingConnection)
-    return configure_connection(connection)
+    try:
+        return configure_connection(connection)
+    except BaseException:
+        # A locked or unreadable database fails here, before the caller's
+        # `with` block could close the handle; on Windows an open handle keeps
+        # the file from being deleted or replaced.
+        connection.close()
+        raise
 
 
-def online_backup(database_path: str, backup_directory: str | None = None) -> str:
-    """Create and verify a consistent backup using SQLite's online backup API."""
+def _backup_directory(source_path: Path, backup_directory: str | None) -> Path:
+    return Path(backup_directory).resolve() if backup_directory else source_path.parent / "backups"
+
+
+def online_backup(database_path: str, backup_directory: str | None = None, *, scheduled: bool = False) -> str:
+    """Create and verify a consistent backup using SQLite's online backup API.
+
+    ``scheduled`` names the copy as a scheduled backup, which is kept and
+    pruned apart from those taken before a migration.
+    """
 
     source_path = Path(database_path).resolve()
     if not source_path.exists():
         raise MigrationError(f"Database does not exist: {source_path}")
 
-    destination_dir = Path(backup_directory).resolve() if backup_directory else source_path.parent / "backups"
+    destination_dir = _backup_directory(source_path, backup_directory)
     destination_dir.mkdir(parents=True, exist_ok=True)
     stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
-    destination_path = destination_dir / f"{source_path.stem}.backup-{stamp}.sqlite3"
+    label = f"{SCHEDULED_BACKUP_LABEL}-" if scheduled else ""
+    destination_path = destination_dir / f"{source_path.stem}.backup-{label}{stamp}.sqlite3"
 
     source = sqlite3.connect(f"file:{source_path.as_posix()}?mode=ro", uri=True, timeout=10)
-    destination = sqlite3.connect(destination_path, timeout=10)
+    try:
+        destination = sqlite3.connect(destination_path, timeout=10)
+    except Exception:
+        # Windows keeps a file open by any handle from being deleted or
+        # replaced, so a failed backup must not leave the source handle behind.
+        source.close()
+        raise
     try:
         source.backup(destination)
         # A copy of a WAL database is a WAL database too, and the read-only
@@ -137,11 +167,31 @@ def online_backup(database_path: str, backup_directory: str | None = None) -> st
     return str(destination_path)
 
 
+def latest_backup_time(database_path: str, backup_directory: str | None = None) -> float | None:
+    """When the newest backup of either kind was written (a POSIX time), or None when there is none."""
+
+    directory = _backup_directory(Path(database_path).resolve(), backup_directory)
+    newest: float | None = None
+    for item in directory.glob(f"{Path(database_path).stem}.backup-*.sqlite3"):
+        try:
+            modified = item.stat().st_mtime
+        except OSError:
+            continue  # pruned between the listing and the stat
+        if newest is None or modified > newest:
+            newest = modified
+    return newest
+
+
 def _prune_backups(directory: Path, stem: str) -> None:
-    """Keep the newest backups; each is a full copy of the database."""
+    """Keep the newest backups of each kind; each is a full copy of the database."""
 
     backups = sorted(directory.glob(f"{stem}.backup-*.sqlite3"), key=lambda item: item.name, reverse=True)
-    for stale in backups[_BACKUPS_KEPT:]:
+    scheduled_prefix = f"{stem}.backup-{SCHEDULED_BACKUP_LABEL}-"
+    # Each kind is sorted on its own: "scheduled-" sorts after every
+    # timestamp, so one list would rank all scheduled copies as the newest.
+    scheduled = [item for item in backups if item.name.startswith(scheduled_prefix)]
+    before_migration = [item for item in backups if not item.name.startswith(scheduled_prefix)]
+    for stale in before_migration[_BACKUPS_KEPT:] + scheduled[_SCHEDULED_BACKUPS_KEPT:]:
         # Older backups were WAL files and may have -wal and -shm files beside them.
         for path in (stale, stale.with_name(stale.name + "-wal"), stale.with_name(stale.name + "-shm")):
             try:
@@ -156,8 +206,10 @@ def prepare_database(database_path: str, *, backup_before_migration: bool = True
     path = Path(database_path).resolve()
     path.parent.mkdir(parents=True, exist_ok=True)
     connection = sqlite3.connect(path, timeout=10)
-    configure_connection(connection)
     try:
+        # Inside the try: a file that is not a database fails here, and an
+        # open handle would keep Windows from letting it be replaced.
+        configure_connection(connection)
         tables = _table_names(connection)
         old_version = int(connection.execute("PRAGMA user_version").fetchone()[0])
     finally:
@@ -174,8 +226,8 @@ def prepare_database(database_path: str, *, backup_before_migration: bool = True
     # A zero-byte/new SQLite file has no user data to back up or migrate.
     if not (_APPLICATION_TABLES & tables):
         connection = sqlite3.connect(path, timeout=10)
-        configure_connection(connection)
         try:
+            configure_connection(connection)
             initialize_current_schema(connection)
         finally:
             connection.close()
@@ -183,8 +235,8 @@ def prepare_database(database_path: str, *, backup_before_migration: bool = True
 
     if old_version == CURRENT_SCHEMA_VERSION:
         connection = sqlite3.connect(path, timeout=10)
-        configure_connection(connection)
         try:
+            configure_connection(connection)
             initialize_current_schema(connection)
         finally:
             connection.close()
@@ -249,6 +301,7 @@ def initialize_current_schema(connection: sqlite3.Connection) -> None:
     _create_v11_additions(connection)
     _create_v12_additions(connection)
     _create_v13_additions(connection)
+    _create_v14_additions(connection)
     _create_indexes(connection)
     connection.execute(
         """CREATE TABLE IF NOT EXISTS schema_migrations (
@@ -259,7 +312,7 @@ def initialize_current_schema(connection: sqlite3.Connection) -> None:
     )
     connection.execute(
         "INSERT OR IGNORE INTO schema_migrations (version, applied_at, description) VALUES (?, ?, ?)",
-        (CURRENT_SCHEMA_VERSION, datetime.now(timezone.utc).isoformat(), _V13_DESCRIPTION),
+        (CURRENT_SCHEMA_VERSION, datetime.now(timezone.utc).isoformat(), _V14_DESCRIPTION),
     )
     connection.execute(f"PRAGMA user_version = {CURRENT_SCHEMA_VERSION}")
     connection.commit()
@@ -726,6 +779,51 @@ def _create_v13_additions(connection: sqlite3.Connection) -> None:
             connection.execute(f"ALTER TABLE video_performance_snapshots ADD COLUMN {name} {declaration}")
 
 
+def _migrate_v13_to_v14(connection: sqlite3.Connection) -> None:
+    """Remember a refused YouTube sign-in, and keep creator settings such as the description footer."""
+    connection.execute("BEGIN IMMEDIATE")
+    try:
+        _create_v14_additions(connection)
+        connection.execute(
+            "INSERT OR IGNORE INTO schema_migrations (version, applied_at, description) VALUES (14, ?, ?)",
+            (datetime.now(timezone.utc).isoformat(), _V14_DESCRIPTION),
+        )
+        connection.execute("PRAGMA user_version = 14")
+        connection.commit()
+    except Exception:
+        connection.rollback()
+        raise
+
+
+_V14_DESCRIPTION = "The channel connection remembers a refused sign-in; creator settings are kept in app_settings"
+
+# Appended to youtube_channel_connection by the v13 step and a new database alike.
+_V14_CONNECTION_COLUMNS = (
+    # When Google last refused the saved refresh token (expired or revoked),
+    # and a short, secret-free reason. Both are cleared by a successful
+    # refresh or a new connection; null means no refusal is known.
+    ("auth_failed_at", "TEXT"),
+    ("auth_failure_reason", "TEXT"),
+)
+
+
+def _create_v14_additions(connection: sqlite3.Connection) -> None:
+    """Version 14's connection columns and settings table, for the v13 step and a new database alike."""
+    columns = {row[1] for row in connection.execute("PRAGMA table_info(youtube_channel_connection)")}
+    for name, declaration in _V14_CONNECTION_COLUMNS:
+        if name not in columns:
+            connection.execute(f"ALTER TABLE youtube_channel_connection ADD COLUMN {name} {declaration}")
+    # One row per creator setting (for example "description_footer"). Local to
+    # this device: not cloud-synced, kept by backups.
+    connection.execute(
+        """CREATE TABLE IF NOT EXISTS app_settings (
+               key TEXT PRIMARY KEY,
+               value TEXT NOT NULL,
+               updated_at TEXT NOT NULL
+           )"""
+    )
+
+
 # history_store's format spellings as version 10 shipped them. A migration must
 # keep doing what it did then, so it has its own copy.
 _V10_FORMATS = frozenset({
@@ -781,6 +879,7 @@ _MIGRATIONS = (
     _migrate_v10_to_v11,
     _migrate_v11_to_v12,
     _migrate_v12_to_v13,
+    _migrate_v13_to_v14,
 )
 assert len(_MIGRATIONS) == CURRENT_SCHEMA_VERSION
 

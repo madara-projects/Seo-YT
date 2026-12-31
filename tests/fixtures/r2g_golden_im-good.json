@@ -1,0 +1,129 @@
+{
+ "name": "im-good",
+ "source": "Live run of 24 Dec 2026 on the running app (scratchpad/seoyt/live1) and the creator's spec.json.",
+ "kind": "quote",
+ "target_channel": "",
+ "request": {
+  "video_format": "youtube_shorts",
+  "language": "english",
+  "video_language": "english",
+  "region": "global",
+  "title_style": "balanced",
+  "voice_over": "present",
+  "script": "I can get the smile on, before the lift doors finish opening. You good? Yeah. I'm good. I used to hope someone would ask twice. Now I answer so fast, they barely get the chance. I'm not okay. I've just gotten really good at sounding like I am.",
+  "duration_seconds": 32,
+  "visual_requirements": "80s anime style animated Short",
+  "unique_angle": "A man's smile switches on before the lift doors open and falls when they close; at the end he smiles at an empty hallway",
+  "target_audience": "people who say I'm good when they are not okay",
+  "viewer_promise": "Feel understood if you hide how you really feel",
+  "thumbnail_idea": "Half his face smiling, half tired: I'M GOOD. NO, I'M NOT.",
+  "content_constraints": "Use the quote word for word. Keep it sad and honest. No advice, no self-help promises, no claims about results.",
+  "exact_quote": "I'm not okay. I've just gotten really good at sounding like I am.",
+  "on_screen_text": "I'm not okay. I've just gotten really good at sounding like I am."
+ },
+ "writer_answers": [
+  {
+   "title": "I'm not okay. I've just gotten really good at sounding like I am.",
+   "variants": [
+    "I'm not okay. I've just gotten really good at sounding like I am.",
+    "The heavy habit of pretending to be fine when you are not.",
+    "When you say you're good so fast they never get to ask twice.",
+    "Do you answer that you're good before anyone can ask twice?",
+    "I answer so fast now that nobody ever gets the chance to ask twice."
+   ],
+   "description": "I'm not okay. I've just gotten really good at sounding like I am.\n\nWhen answering you're good becomes second nature.\n\nDoes anyone ever ask you twice?",
+   "tags": [
+    "pretending to be fine",
+    "fake smile",
+    "feeling understood"
+   ],
+   "hashtags": [
+    "#quotes",
+    "#hope"
+   ]
+  },
+  {
+   "title": "I'm not okay. I've just gotten really good at sounding like I am.",
+   "variants": [
+    "I'm not okay. I've just gotten really good at sounding like I am.",
+    "The heavy habit of pretending to be fine when you are not.",
+    "When you say you're good so fast they never get to ask twice.",
+    "Do you answer that you're good before anyone can ask twice?",
+    "I answer so fast now that nobody ever gets the chance to ask twice."
+   ],
+   "description": "I'm not okay. I've just gotten really good at sounding like I am.\n\nWhen answering you're good becomes second nature.\n\nDoes anyone ever ask you twice?",
+   "tags": [
+    "pretending to be fine",
+    "fake smile",
+    "feeling understood"
+   ],
+   "hashtags": [
+    "#quotes",
+    "#hope"
+   ]
+  }
+ ],
+ "live": {
+  "verdict": "GREEN",
+  "title": "I'm not okay. I've just gotten really good at sounding like I am.",
+  "title_variants": [
+   "I'm not okay. I've just gotten really good at sounding like I am.",
+   "The heavy habit of pretending to be fine when you are not.",
+   "When you say you're good so fast they never get to ask twice.",
+   "Do you answer that you're good before anyone can ask twice?",
+   "I answer so fast now that nobody ever gets the chance to ask twice."
+  ],
+  "rejected_titles": [],
+  "description": "I'm not okay. I've just gotten really good at sounding like I am.\n\nWhen answering you're good becomes second nature.\n\nDoes anyone ever ask you twice?\n\n#quotes #hope #shorts",
+  "tags": [
+   "pretending to be fine",
+   "fake smile",
+   "feeling understood",
+   "yt",
+   "shorts"
+  ],
+  "hashtags": [
+   "#quotes",
+   "#hope",
+   "#shorts"
+  ],
+  "thumbnail_texts": [
+   "I'M GOOD. NO, I'M NOT.",
+   "PRETENDING TO BE FINE",
+   "NEVER GET TO ASK",
+   "YOU'RE GOOD",
+   "NOBODY EVER GETS CHANCE"
+  ],
+  "accuracy_rejected": []
+ },
+ "as_fact": {
+  "titles": [],
+  "description": ""
+ },
+ "owner_final": {
+  "title": "I'm not okay. I've just gotten really good at sounding like I am. 💔",
+  "other_titles": [
+   "You answer so fast they never get to ask twice",
+   "The exhaustion of hiding behind a convincing smile"
+  ],
+  "description": "I'm not okay. I've just gotten really good at sounding like I am.\n\nFor everyone who says \"I'm good\" before anyone can ask twice.\n\n#shorts #quotes #sadquotes\n\nPiano: \"Salamander Grand Piano V3\" by Alexander Holm, CC BY 3.0 (https://creativecommons.org/licenses/by/3.0/).\nVoice made with Pocket TTS by Kyutai, CC BY 4.0 (https://creativecommons.org/licenses/by/4.0/), voices from the VCTK Corpus (University of Edinburgh), CC BY 4.0.",
+  "hashtags": [
+   "#shorts",
+   "#quotes",
+   "#sadquotes"
+  ],
+  "tags": [
+   "pretending to be okay",
+   "pretending to be fine",
+   "fake smile",
+   "fake smile quotes",
+   "hiding your feelings",
+   "hiding pain behind a smile",
+   "feeling understood",
+   "sad quotes",
+   "deep quotes",
+   "yt",
+   "shorts"
+  ]
+ }
+}

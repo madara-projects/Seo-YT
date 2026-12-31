@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import inspect
 import logging
 import json
 import re
@@ -9,6 +10,7 @@ from datetime import datetime, timezone
 from hashlib import sha256
 from typing import Any, Iterator
 
+from win_engine.analysis.creator_brief import CHANNEL_FIELDS, brief_channel
 from win_engine.analysis.entity_extractor import extract_entity_signals
 from win_engine.analysis.generation_quality import is_short_content
 from win_engine.analysis.keyword_extractor import extract_keyword_signals
@@ -147,6 +149,58 @@ def _research_warnings(
     # A key near its configured daily limit: said, never blocked.
     warnings.extend(quota_warnings(settings))
     return warnings
+
+
+def _timing_takes_owned_history_flag() -> bool:
+    """Whether build_upload_timing accepts ``owned_history_applicable`` (GATE_V3_PLAN 3.6).
+
+    Asked of the function itself, each call: a build without the keyword, or a
+    test double with a fixed signature, is still called the way it expects.
+    """
+
+    try:
+        parameters = inspect.signature(build_upload_timing).parameters.values()
+    except (TypeError, ValueError):
+        return False
+    return any(
+        item.name == "owned_history_applicable" or item.kind is inspect.Parameter.VAR_KEYWORD
+        for item in parameters
+    )
+
+
+def upload_timing_for_channel(
+    youtube_results: list[dict[str, Any]],
+    *,
+    region: str,
+    creator_brief: dict[str, Any] | None,
+    short_form: bool,
+    timezone_name: str | None,
+    history: HistoryStore | None,
+) -> dict[str, Any]:
+    """Upload timing from the right channel's evidence.
+
+    The stored analytics and upload history are the connected channel's. A
+    package for another channel gets neither: yesterday five science-channel
+    packages were each told "Wednesday 10 PM-12 AM, personalized, based on 50
+    owned videos", which were the quotes channel's videos.
+    """
+
+    other_channel = brief_channel(creator_brief)["channel_scope"] == "other"
+    owned_performance = {} if other_channel or history is None else history.owned_performance_summary()
+    options: dict[str, Any] = {}
+    if _timing_takes_owned_history_flag():
+        options["owned_history_applicable"] = not other_channel
+    return build_upload_timing(
+        youtube_results,
+        region=region,
+        channel_analytics=owned_performance.get("latest_sync") or {},
+        historical_videos=owned_performance.get("videos") or [],
+        video_format=str((creator_brief or {}).get("video_format") or ""),
+        short_form=short_form,
+        strategy=str((creator_brief or {}).get("title_style") or "balanced"),
+        timezone_name=timezone_name,
+        **options,
+    )
 
 
 class ResearchService:
@@ -346,16 +400,13 @@ class ResearchService:
                 "strength": "observed" if row.get("evidence_count") else "source-only",
                 "provenance": "source_grounded_candidate"}
                 for row in (keyword_research.get("candidates") or [])[:10]]
-        owned_performance = self._history.owned_performance_summary()
-        upload_timing = build_upload_timing(
+        upload_timing = upload_timing_for_channel(
             scored_results,
             region=region,
-            channel_analytics=owned_performance.get("latest_sync") or {},
-            historical_videos=owned_performance.get("videos") or [],
-            video_format=str((creator_brief or {}).get("video_format") or ""),
+            creator_brief=creator_brief,
             short_form=is_short_content(script, creator_brief),
-            strategy=str((creator_brief or {}).get("title_style") or "balanced"),
             timezone_name=self._settings.creator_timezone,
+            history=self._history,
         )
         thumbnail_intelligence = analyze_thumbnails(scored_results)
         runtime_state = self._youtube.runtime_state()
@@ -542,8 +593,13 @@ class ResearchService:
         }
 
     def _cached_semantics(self, script: str, brief: dict[str, Any] | None) -> dict[str, Any]:
-        material = json.dumps([script, brief or {}, self._settings.gemini_model], sort_keys=True, ensure_ascii=False)
-        key = "source-semantics-v5:" + sha256(material.encode()).hexdigest()
+        # Which channel the package is for changes nothing the model is asked
+        # (see semantic_research._prompt_source), so it is not part of the key:
+        # the same script for another channel reuses the answer already paid for.
+        about_the_video = {key: value for key, value in (brief or {}).items() if key not in CHANNEL_FIELDS}
+        material = json.dumps([script, about_the_video, self._settings.gemini_model], sort_keys=True, ensure_ascii=False)
+        # v7: the prompt asks for up to 8 short search phrases about the central meaning instead of 4.
+        key = "source-semantics-v7:" + sha256(material.encode()).hexdigest()
         with _single_flight(key):
             cached = self._cache.get(key)
             if (isinstance(cached, dict) and cached.get("source") == "gemini"

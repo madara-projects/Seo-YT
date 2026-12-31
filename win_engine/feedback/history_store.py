@@ -14,6 +14,9 @@ from typing import Any
 from zoneinfo import ZoneInfo
 
 from win_engine.analysis.source_cues import format_key
+from win_engine.analysis.strategy_layer import (
+    TIMING_CONFIRM_LAG, TIMING_MIN_SLOT_VIDEOS, TIMING_TEST_METHOD, group_separation_test, stale_timing_view,
+)
 from win_engine.analysis.text_tokens import unicode_words
 from win_engine.feedback.migrations import (
     connect_managed,
@@ -80,6 +83,39 @@ FORMAT_VALUES = {
 # A "long_form" filter selects every known format that is not a Short; a quote
 # video is a Short here (see retention_assistant).
 _LONG_FORM_VALUES = frozenset(FORMAT_VALUES - {"youtube_shorts", "quote", "unknown"})
+# How two completed windows are compared (see window_outcome). A Short's views
+# arrive in a burst soon after publication, so its window's total is compared;
+# a long video keeps gaining views, so its total is scaled to a covered day.
+SHORT_FORMATS = frozenset({"youtube_shorts", "quote"})
+MIN_COMPARABLE_WINDOW_HOURS = 24.0
+MEASURE_WINDOW_TOTAL = "window_total_views"
+MEASURE_PER_COVERED_DAY = "views_per_covered_day"
+# The channel a saved package was made for (creator_brief.channel_scope).
+_CHANNEL_SCOPES = ("connected", "other", "none_connected")
+# A cohort that holds Shorts and long videos has no single measure.
+MEASURE_MIXED = "mixed_formats"
+MEASURE_LABELS = {
+    MEASURE_WINDOW_TOTAL: "total views in the completed window",
+    MEASURE_PER_COVERED_DAY: "views per covered day",
+    MEASURE_MIXED: "each format's own measure",
+}
+MEASURE_REASONS = {
+    MEASURE_WINDOW_TOTAL: (
+        "Shorts are compared on the window's total views. A Short's views mostly arrive soon after it is "
+        "published, so a window that covers 26 hours and one that covers 47 hold about the same views; dividing "
+        "by the covered hours would rank a video higher only because its window was shorter. A window is "
+        "compared only when it is known to cover at least 24 hours."
+    ),
+    MEASURE_PER_COVERED_DAY: (
+        "Long-form videos keep gaining views for days, so a window's total grows with the hours it covers "
+        "(24 to 48 for a \"24h\" window). They are compared on views per covered day. That still flatters a "
+        "shorter window when most of a video's views arrive in its first hours, so small differences mean little."
+    ),
+    MEASURE_MIXED: (
+        "This cohort holds Shorts and long-form videos. Shorts are measured on total views in the completed "
+        "window and long-form videos on views per covered day; the two are not compared with each other."
+    ),
+}
 # YouTube Analytics reports whole days in Pacific time. A day's figures can
 # still be filling in the next day, so a day counts as reported this many days on.
 ANALYTICS_ZONE = ZoneInfo("America/Los_Angeles")
@@ -115,6 +151,15 @@ IDEA_CREATOR_FIELDS = {
     "on_screen_text", "target_duration_seconds", "emotion_or_intent",
     "search_angle", "browse_angle", "audience_angle", "status",
 }
+
+
+def preparation_lock() -> Lock:
+    """The lock held while a database is prepared (and possibly migrated).
+
+    A scheduled backup holds it too, so it never copies a database that a
+    migration is halfway through changing.
+    """
+    return _INITIALIZATION_LOCK
 
 
 class DatabaseUnavailable(RuntimeError):
@@ -377,9 +422,12 @@ class HistoryStore:
             "published_video_link_id", "created_at", "updated_at",
         )
         result = dict(zip(keys, row, strict=True))
-        result["evidence"] = _json_value(row[13])
+        # Saved research keeps the posting-time note it was computed with. It
+        # leaves the store as it may be shown today (stale_timing_view), so no
+        # reader of an idea, a snapshot or the latest research gets an old slot.
+        result["evidence"] = _with_stale_timing_marked(_json_value(row[13]))
         result["research_snapshots"] = [
-            {"id": item[0], "captured_at": item[1], "evidence": _json_value(item[2])}
+            {"id": item[0], "captured_at": item[1], "evidence": _with_stale_timing_marked(_json_value(item[2]))}
             for item in snapshots
         ]
         result["latest_research"] = result["research_snapshots"][0] if result["evidence"] and result["research_snapshots"] else None
@@ -387,7 +435,7 @@ class HistoryStore:
         from win_engine.analysis.demand_explorer import idea_fingerprint
         current_fingerprint = idea_fingerprint(result)
         result["demand_research"] = [
-            {"id": row[0], "classification": row[1], "evidence": _json_value(row[2]),
+            {"id": row[0], "classification": row[1], "evidence": _with_stale_timing_marked(_json_value(row[2])),
              "captured_at": row[3], "stale": row[4] != current_fingerprint}
             for row in demand_rows
         ]
@@ -443,7 +491,8 @@ class HistoryStore:
                 (serialized, captured_at, idea_id),
             )
             snapshot_id = int(cursor.lastrowid)
-        return {"id": snapshot_id, "content_idea_id": idea_id, "captured_at": captured_at, "evidence": evidence}
+        return {"id": snapshot_id, "content_idea_id": idea_id, "captured_at": captured_at,
+                "evidence": _with_stale_timing_marked(evidence)}
 
     def attach_content_idea_analysis(self, idea_id: int, analysis_run_id: int) -> dict[str, Any] | None:
         now = datetime.now(timezone.utc).isoformat()
@@ -481,7 +530,13 @@ class HistoryStore:
                        ps.generated_package_id, ps.selected_at, a.content_angle, a.intent,
                        CASE WHEN json_valid(a.payload_json)
                             THEN json_extract(a.payload_json, '$.source_page', '$.ai_shorts') END,
-                       """ + _LOCAL_PLAN_MARK_SQL.format(run_id="a.id") + """
+                       """ + _LOCAL_PLAN_MARK_SQL.format(run_id="a.id") + """,
+                       CASE WHEN json_valid(a.payload_json)
+                            THEN json_extract(a.payload_json, '$.creator_brief.target_channel') END,
+                       CASE WHEN json_valid(a.payload_json)
+                            THEN json_extract(a.payload_json, '$.creator_brief.channel_scope') END,
+                       CASE WHEN json_valid(a.payload_json)
+                            THEN json_extract(a.payload_json, '$.creator_brief.channel_title') END
                 FROM analysis_runs a
                 LEFT JOIN analysis_package_selections ps ON ps.analysis_run_id = a.id
                 LEFT JOIN published_video_links p ON p.analysis_run_id = a.id
@@ -498,6 +553,8 @@ class HistoryStore:
                 "id": row[0], "created_at": row[1], "title": row[2],
                 "opportunity_score": _rounded(row[3]),
                 "title_score": _rounded(row[4]), "query": row[5],
+                # The same score under the name that says what it is: a wording heuristic.
+                "title_wording_score": _rounded(row[4]),
                 "has_full_package": bool(row[6]),
                 "linked_video_link_id": row[7],
                 "linked_youtube_video_id": row[8],
@@ -508,6 +565,11 @@ class HistoryStore:
                 "intent": row[12],
                 "source_page": source_page,
                 "ai_shorts": ai_shorts,
+                # Which channel the package was made for, as its brief recorded
+                # it; None on a package saved before the brief said.
+                "target_channel": _text_or_none(row[15]),
+                "channel_scope": _text_or_none(row[16]) if row[16] in _CHANNEL_SCOPES else None,
+                "channel_title": _text_or_none(row[17]),
             })
         return result
 
@@ -617,6 +679,7 @@ class HistoryStore:
             eligible.append({
                 "analysis_run_id": link.get("analysis_run_id"),
                 "youtube_video_id": link.get("youtube_video_id"),
+                "published_at": link.get("published_at"),
                 "selected_package_id": selected_package_id,
                 "hook_structure": hook_structure,
                 "pacing_structure": str(pacing.get("format_assessment") or "unknown"),
@@ -635,26 +698,79 @@ class HistoryStore:
                 "message": (
                     NO_CONNECTED_CHANNEL_REASON if channel_id is None else
                     f"Only {sample_size} verified comparable Phase 5 video(s) have completed {snapshot_window} "
-                    f"retention evidence; at least {EARLY_SIGNAL_MIN_SAMPLES} are required before surfacing correlations."
+                    f"retention evidence; at least {EARLY_SIGNAL_MIN_SAMPLES} are required before any are summarised."
                 ),
             }
         patterns: list[dict[str, Any]] = []
-        for feature in ("hook_structure", "pacing_structure", "quote_structure"):
+        features = ("hook_structure", "pacing_structure", "quote_structure")
+        # A group's median alone says nothing about the feature. It is marked
+        # as differing only by upload timing's own rule (group_separation_test):
+        # videos ranked against the others of their own stretch of uploads, a
+        # rank-sum test of the group against the feature's other videos,
+        # allowing for the number of groups tested, refused when the group
+        # sits in one part of the history, and passed at two looks ten uploads
+        # apart. The test wants the videos oldest first.
+        in_order = sorted(eligible, key=lambda item: str(item.get("published_at") or ""))
+        separation = group_separation_test(
+            [float(item["average_view_percentage"]) for item in in_order],
+            [{feature: str(item[feature]) for feature in features} for item in in_order],
+        )
+        tested = {(str(item["family"]), str(item["value"])): item for item in separation["candidates"]}
+        for feature in features:
             groups: dict[str, list[float]] = {}
             for item in eligible:
                 groups.setdefault(str(item[feature]), []).append(float(item["average_view_percentage"]))
             for value, measurements in groups.items():
                 if len(measurements) < EARLY_SIGNAL_MIN_SAMPLES:
                     continue
+                others = [number for other, numbers in groups.items() if other != value for number in numbers]
+                chance = tested.get((feature, value))
+                observation = (
+                    f"In {len(measurements)} eligible creator video(s), {feature.replace('_', ' ')} "
+                    f"'{value}' has a median average viewed value of {_median(sorted(measurements)):.1f}%."
+                )
+                if chance is None:
+                    observation += " Too few videos on each side to tell this group from the others."
+                else:
+                    observation += f" The other {len(others)} videos' median is {_median(sorted(others)):.1f}%"
+                    if chance["passes"]:
+                        observation += (
+                            "; a rank-sum test separates the two groups beyond chance, now and "
+                            f"{TIMING_CONFIRM_LAG} uploads ago, which is an association, not a cause."
+                        )
+                    elif chance["passes_this_look"]:
+                        observation += (
+                            f", a gap that shows at this look but did not {TIMING_CONFIRM_LAG} uploads ago, "
+                            "so it is treated as chance."
+                        )
+                    elif chance["separates"] and chance["confounded_with_period"]:
+                        observation += (
+                            ", but this group's videos come mostly from one part of the channel's history, so the "
+                            "gap cannot be told from the channel changing over time."
+                        )
+                    else:
+                        observation += ", a difference chance explains."
                 patterns.append({
                     "feature": feature, "value": value, "sample_size": len(measurements),
                     "confidence_label": confidence_payload(len(measurements))["confidence_label"],
                     "minimum_samples": EARLY_SIGNAL_MIN_SAMPLES,
                     "median_average_viewed_percentage": _median(sorted(measurements)),
-                    "observation": (
-                        f"In {len(measurements)} eligible creator video(s), {feature.replace('_', ' ')} "
-                        f"'{value}' has a median average viewed value of {_median(sorted(measurements)):.1f}%."
-                    ),
+                    "other_videos": len(others),
+                    "other_median_average_viewed_percentage": _median(sorted(others)),
+                    "chance_test": {
+                        "method": TIMING_TEST_METHOD, "alpha": separation["alpha"],
+                        "minimum_videos_per_side": TIMING_MIN_SLOT_VIDEOS, "tested": chance is not None,
+                        "p_value": chance["p_value"] if chance else None,
+                        "adjusted_p_value": chance["adjusted_p_value"] if chance else None,
+                        "confirm_lag_uploads": TIMING_CONFIRM_LAG,
+                        "passes_this_look": bool(chance and chance["passes_this_look"]),
+                        "passed_earlier_look": bool(chance and chance["passed_earlier_look"]),
+                        "confounded_with_period": bool(chance and chance["confounded_with_period"]),
+                    },
+                    # Only a group whose videos rank higher than the feature's
+                    # others, at both looks.
+                    "differs_from_other_videos": bool(chance and chance["passes"]),
+                    "observation": observation,
                     "interpretation": "observed_correlation_not_causation",
                     "provenance": "verified_completed_youtube_analytics_snapshot",
                 })
@@ -666,8 +782,10 @@ class HistoryStore:
             "snapshot_window": snapshot_window, "patterns": patterns,
             "retention_curve_status": "unavailable",
             "message": (
-                "Eligible creator-history correlations are available. YouTube average viewed data does not "
-                "identify a causal hook effect or exact drop timestamp."
+                "Medians by structure are available from the creator's own measured videos. A group is marked as "
+                "differing from the others only when a rank-sum test separates them, at two looks "
+                f"{TIMING_CONFIRM_LAG} uploads apart. That is an association in past videos, not a cause and not a "
+                "forecast. YouTube average viewed data does not identify a causal hook effect or exact drop timestamp."
             ),
         }
 
@@ -761,6 +879,9 @@ class HistoryStore:
             package = json.loads(row[10]) if row[10] else None
         except json.JSONDecodeError:
             package = None
+        # A posting-time note saved under older rules is marked stale and its
+        # slot is not served as advice. The stored row is not changed.
+        package = _with_stale_timing_marked(package)
         # Shown beside the payload, whose own mark may name another device's plan.
         source_page, ai_shorts = _page_mark(package, row[11])
         stored_query = str(row[2] or "")
@@ -776,6 +897,7 @@ class HistoryStore:
         result = {
             "id": row[0], "created_at": row[1], "query": full_query, "intent": row[3],
             "content_angle": row[4], "title": row[5], "title_score": _rounded(row[6]),
+            "title_wording_score": _rounded(row[6]),
             "retention_risk": row[7], "opportunity_label": row[8],
             "opportunity_score": _rounded(row[9]), "package": package,
             "source_page": source_page, "ai_shorts": ai_shorts,
@@ -916,6 +1038,34 @@ class HistoryStore:
                 """
             ).fetchone()
 
+            # Each verified linked upload's first completed window, so upload
+            # timing compares what the videos did in the same stretch after
+            # publication rather than lifetime counts of different ages; and
+            # its 7-day window, which timing prefers once enough uploads have
+            # one (a first window is 24 to 48 hours long depending on the hour
+            # of upload; a 7-day one 168 to 192).
+            def window_rows(window: str) -> list[tuple]:
+                return connection.execute(
+                    f"""
+                    SELECT p.youtube_video_id, COALESCE(NULLIF(TRIM(m.format), ''), p.format),
+                           s.views, s.covered_hours, s.source_end_date, p.published_at
+                    FROM published_video_links p
+                    LEFT JOIN published_video_comparable_metadata m ON m.published_video_link_id = p.id
+                    JOIN video_performance_snapshots s ON s.id = (
+                        SELECT x.id FROM video_performance_snapshots x
+                        WHERE x.youtube_video_id = p.youtube_video_id
+                          AND x.snapshot_window = ?
+                          AND {_MATURE_SNAPSHOT_SQL}
+                        ORDER BY x.completed_at DESC, x.id DESC LIMIT 1
+                    )
+                    WHERE {_VERIFIED_LINK_SQL}
+                    """,
+                    (window,),
+                ).fetchall()
+
+            first_windows = {str(row[0]): _first_window_fields(row) for row in window_rows("24h")}
+            week_windows = {str(row[0]): _week_window_fields(row) for row in window_rows("7d")}
+
         measured_views = [int(r[2]) for r in latest if r[2] is not None]
         sync_channel = sync_info["channel"] if sync_info else {}
         analytics = sync_info["current_28_days"] if sync_info else {}
@@ -952,12 +1102,25 @@ class HistoryStore:
                     "published_at": r[5],
                     "comments": r[7],
                     "average_view_percentage": r[8],
+                    # The first completed window of a verified linked upload;
+                    # every field is None for an upload that has none. "views"
+                    # above is the lifetime count and is not comparable between
+                    # uploads of different ages.
+                    **first_windows.get(str(r[0]), _NO_FIRST_WINDOW),
+                    # The same upload's 7-day window, when it has completed.
+                    **week_windows.get(str(r[0]), _NO_WEEK_WINDOW),
                 }
                 for r in latest
             ],
         }
 
     def learning_summary(self) -> dict[str, Any]:
+        """Earlier runs ranked by the tool's own title-wording score.
+
+        No published result is read here. ``angle_effectiveness`` and
+        ``winning_titles`` keep their names for existing readers; ``basis`` and
+        ``ranking_note`` say what they are.
+        """
         with self._connect() as connection:
             angle_rows = connection.execute(
                 """
@@ -994,11 +1157,18 @@ class HistoryStore:
             ).fetchall()
 
         return {
+            "basis": "wording_heuristic_ranking",
+            "performance_evidence": False,
+            "ranking_note": (
+                "Angles and titles are ranked by this tool's title-wording score, which is computed from wording "
+                "only, never from views. It is not a record of what performed on your channel."
+            ),
             "angle_effectiveness": [
                 {
                     "content_angle": row[0],
                     "run_count": row[1],
                     "avg_title_score": _rounded(row[2]),
+                    "avg_title_wording_score": _rounded(row[2]),
                 }
                 for row in angle_rows
             ],
@@ -1006,6 +1176,7 @@ class HistoryStore:
                 {
                     "title": row[0],
                     "title_score": _rounded(row[1]),
+                    "title_wording_score": _rounded(row[1]),
                     "opportunity_label": row[2],
                 }
                 for row in title_rows
@@ -1022,6 +1193,7 @@ class HistoryStore:
                     "id": row[0],
                     "title": row[1],
                     "title_score": _rounded(row[2]),
+                    "title_wording_score": _rounded(row[2]),
                     "opportunity_score": _rounded(row[3]),
                     "created_at": row[4],
                 }
@@ -1089,6 +1261,8 @@ class HistoryStore:
         return {
             "total_runs": total_runs,
             "avg_title_score": _rounded(aggregate_row[1] if aggregate_row else None),
+            # The same average under the name that says what it is: a wording heuristic.
+            "avg_title_wording_score": _rounded(aggregate_row[1] if aggregate_row else None),
             "avg_opportunity_score": _rounded(aggregate_row[2] if aggregate_row else None),
             "recent_title_score_avg": _rounded(recent[0]),
             "recent_opportunity_score_avg": _rounded(recent[1]),
@@ -2360,7 +2534,8 @@ class HistoryStore:
                 "baseline_sample_size": baseline_sample_size,
                 "attribution_note": (
                     "YouTube APIs report video-level performance, not views caused by individual tags. "
-                    "The tool learns reliable packaging patterns only after comparable linked videos accumulate."
+                    "A pattern is reported only when the videos that share a stated attribute rank higher than the "
+                    "rest in a chance test, at two looks ten uploads apart; a channel's history may never show one."
                 ),
             },
             "snapshots": snapshots,
@@ -2417,13 +2592,19 @@ class HistoryStore:
 
         # The video's own views per covered day, to compare with the peers' median.
         covered_hours = snapshot_covered_hours(latest, link.get("published_at"))
+        # Which pair a verdict reads: totals for a Short, per covered day for a long video.
+        measure = comparison_measure([comparable.get("format")])
         own = {"covered_hours": covered_hours,
-               "views_per_covered_day": views_per_covered_day(latest.get("views"), covered_hours)}
+               "views_per_covered_day": views_per_covered_day(latest.get("views"), covered_hours),
+               "comparison_measure": measure,
+               "comparison_measure_label": MEASURE_LABELS[measure],
+               "comparison_value": window_outcome(latest.get("views"), covered_hours, measure)}
 
         def unavailable(reason: str) -> dict[str, Any]:
             return {"sample_size": 0, "window": window or "none", "median_views": None,
                     "median_retention_percentage": None, "unavailable_reason": reason,
-                    "covered_sample_size": 0, "median_views_per_covered_day": None, **own}
+                    "covered_sample_size": 0, "median_views_per_covered_day": None,
+                    "comparison_sample_size": 0, "median_comparison_value": None, **own}
 
         # The peers are the connected channel's videos, so with none connected
         # there are none, and a video verified for another channel has none here:
@@ -2471,16 +2652,26 @@ class HistoryStore:
                 for row in rows
             ) if value is not None
         )
+        compared = sorted(
+            value for value in (
+                window_outcome(row[0], snapshot_covered_hours(
+                    {"covered_hours": row[2], "source_end_date": row[3]}, row[4]), measure)
+                for row in rows
+            ) if value is not None
+        )
         return {
             "sample_size": len(rows),
             "window": window,
-            # The raw total, for display. Windows differ in length, so compare
-            # views_per_covered_day with median_views_per_covered_day.
+            # The raw total of every peer, whatever its coverage. A verdict
+            # compares comparison_value with median_comparison_value, which
+            # follow comparison_measure.
             "median_views": _median(views),
             "median_retention_percentage": _median(retention),
             "unavailable_reason": None,
             "covered_sample_size": len(per_day),
             "median_views_per_covered_day": _median(per_day),
+            "comparison_sample_size": len(compared),
+            "median_comparison_value": _median(compared),
             **own,
         }
 
@@ -2578,6 +2769,10 @@ class HistoryStore:
             # Videos are compared per covered day; one whose coverage is
             # unknown stays in the count but not in that median.
             per_day_list = sorted(v for v in (_row_views_per_covered_day(r) for r in rows) if v is not None)
+            # The measure this cohort's videos are compared on: totals for a
+            # cohort of Shorts, per covered day otherwise (window_outcome).
+            measure = comparison_measure([r[1] for r in rows] or (formats or ()))
+            compared_list = sorted(v for v in (_row_window_outcome(r, measure) for r in rows) if v is not None)
 
             more_needed = max(0, EARLY_SIGNAL_MIN_SAMPLES - count)
             recommendation = (
@@ -2611,6 +2806,11 @@ class HistoryStore:
                 "median_likes": median_likes,
                 "covered_sample_size": len(per_day_list),
                 "median_views_per_covered_day": _median(per_day_list),
+                "comparison_measure": measure,
+                "comparison_measure_label": MEASURE_LABELS[measure],
+                "comparison_measure_reason": MEASURE_REASONS[measure],
+                "comparison_sample_size": len(compared_list),
+                "comparison_median": _median(compared_list),
                 "total_linked": count,
                 "total_links_considered": total_links,
                 "excluded_count": max(0, total_links - count),
@@ -2801,6 +3001,132 @@ def views_per_covered_day(views: Any, covered_hours: Any) -> float | None:
     return round(views * 24 / hours, 2)
 
 
+def comparison_measure(formats: Any) -> str:
+    """The measure a cohort of these formats is compared on.
+
+    MEASURE_WINDOW_TOTAL when every known format is a Short,
+    MEASURE_PER_COVERED_DAY when none is (or none is known), and MEASURE_MIXED
+    for a cohort that holds both, whose videos have no common measure.
+    """
+    known = {str(value) for value in (formats or ()) if value and str(value) != "unknown"}
+    if known and known <= SHORT_FORMATS:
+        return MEASURE_WINDOW_TOTAL
+    return MEASURE_MIXED if known & SHORT_FORMATS else MEASURE_PER_COVERED_DAY
+
+
+def window_outcome(views: Any, covered_hours: Any, measure: str) -> float | None:
+    """A completed window's views on the given measure; None when it cannot be compared.
+
+    Commit 669440e compared every window per covered day, because a raw total
+    over 47 hours beats one over 25.5 by coverage alone. That holds for videos
+    that keep gaining views. A Short's views stop arriving within about a day
+    (in this tool's data the 7-day total was a median 1.007 times the first
+    window's), so dividing by the covered hours did the opposite harm: a Short
+    uploaded late in the Pacific day has a 25-hour window and looked far
+    better per day than the same Short with a 47-hour window. For Shorts the
+    total is therefore compared, once the window is known to cover at least
+    MIN_COMPARABLE_WINDOW_HOURS, so no window wins by being short or long.
+    Unknown coverage is never taken as 24 hours on either measure.
+    """
+    views, hours = _optional_number(views), _optional_number(covered_hours)
+    if views is None or hours is None or hours <= 0 or measure == MEASURE_MIXED:
+        return None
+    if measure == MEASURE_WINDOW_TOTAL:
+        return float(views) if hours >= MIN_COMPARABLE_WINDOW_HOURS else None
+    return views_per_covered_day(views, hours)
+
+
+def _row_window_outcome(row: tuple, measure: str) -> float | None:
+    """A cohort row's outcome on a measure: views (column 5), coverage (13), range end (14), publication (15)."""
+    return window_outcome(
+        row[5], snapshot_covered_hours({"covered_hours": row[13], "source_end_date": row[14]}, row[15]), measure
+    )
+
+
+_NO_FIRST_WINDOW: dict[str, Any] = {
+    "format": None, "first_window": None, "first_window_views": None, "first_window_covered_hours": None,
+    "first_window_outcome": None, "first_window_measure": None,
+}
+
+
+def _first_window_fields(row: tuple) -> dict[str, Any]:
+    """An upload's first completed window: (video id, format, views, coverage, range end, publication).
+
+    first_window_outcome is the value to compare with other uploads of the same
+    kind, on first_window_measure; None when the window's coverage is unknown
+    or, for a Short, under 24 hours.
+    """
+    video_format = comparable_format(row[1])
+    covered_hours = snapshot_covered_hours({"covered_hours": row[3], "source_end_date": row[4]}, row[5])
+    measure = comparison_measure([video_format])
+    return {
+        "format": video_format,
+        "first_window": "24h",
+        "first_window_views": None if row[2] is None else int(row[2]),
+        "first_window_covered_hours": covered_hours,
+        "first_window_outcome": window_outcome(row[2], covered_hours, measure),
+        "first_window_measure": measure,
+    }
+
+
+MIN_WEEK_WINDOW_HOURS = 168.0
+_NO_WEEK_WINDOW: dict[str, Any] = {
+    "week_window": None, "week_window_views": None, "week_window_covered_hours": None, "week_window_outcome": None,
+}
+
+
+def _week_window_fields(row: tuple) -> dict[str, Any]:
+    """An upload's completed 7-day window: (video id, format, views, coverage, range end, publication).
+
+    week_window_outcome is the window's total views, for a Short and for a
+    long video alike, and None unless the window is known to cover the full
+    168 hours. A 7-day window covers 168 to 192 hours depending on the hour of
+    upload, so a long video's views per covered day would be up to one part in
+    seven lower for the hours with the longer window, by coverage alone; the
+    total is not divided by anything (REVIEW4, A5).
+    """
+    covered_hours = snapshot_covered_hours({"covered_hours": row[3], "source_end_date": row[4]}, row[5])
+    known = covered_hours is not None and covered_hours >= MIN_WEEK_WINDOW_HOURS
+    return {
+        "week_window": "7d",
+        "week_window_views": None if row[2] is None else int(row[2]),
+        "week_window_covered_hours": covered_hours,
+        "week_window_outcome": window_outcome(row[2], covered_hours, MEASURE_WINDOW_TOTAL) if known else None,
+    }
+
+
+def _with_stale_timing_marked(package: Any, _depth: int = 0) -> Any:
+    """A saved document as the store may hand it out: every posting-time note in it as it may be shown today.
+
+    Every ``upload_timing`` block, at any depth (a package's own, its
+    research's, an idea's evidence, a research snapshot), goes through
+    strategy_layer.stale_timing_view, which decides and rewrites. A document
+    whose notes are all current, or that has none, comes back as the same
+    object; nothing is changed in place.
+    """
+    if _depth > 12:
+        return package
+    if isinstance(package, list):
+        items = [_with_stale_timing_marked(item, _depth + 1) for item in package]
+        return items if any(new is not old for new, old in zip(items, package)) else package
+    if not isinstance(package, dict):
+        return package
+    marked = package
+    for key, value in package.items():
+        if key == "upload_timing":
+            view = stale_timing_view(value)
+        elif key == "saved_result":
+            # The record inside a neutralised note is kept as it was saved.
+            continue
+        else:
+            view = _with_stale_timing_marked(value, _depth + 1) if isinstance(value, (dict, list)) else value
+        if view is not value:
+            if marked is package:
+                marked = dict(package)
+            marked[key] = view
+    return marked
+
+
 def _row_views_per_covered_day(row: tuple) -> float | None:
     """A cohort row's views per covered day: views (column 5), coverage (13), range end (14), publication (15)."""
     return views_per_covered_day(
@@ -2824,6 +3150,7 @@ def _traffic_source_groups(rows: list[tuple], snapshot_window: str) -> list[dict
     for (video_format, language, source), members in groups.items():
         policy = confidence_payload(len(members))
         allowed = bool(policy["learning_allowed"])
+        measure = comparison_measure([video_format])
         more_needed = max(0, EARLY_SIGNAL_MIN_SAMPLES - len(members))
         result.append({
             "format": video_format,
@@ -2839,6 +3166,11 @@ def _traffic_source_groups(rows: list[tuple], snapshot_window: str) -> list[dict
             "median_retention_percentage": _median(sorted(r[7] for r in members if r[7] is not None)) if allowed else None,
             "median_views_per_covered_day": _median(sorted(
                 v for v in (_row_views_per_covered_day(r) for r in members) if v is not None
+            )) if allowed else None,
+            # The median to compare groups on: totals for Shorts, per covered day for long videos.
+            "comparison_measure": measure,
+            "comparison_median": _median(sorted(
+                v for v in (_row_window_outcome(r, measure) for r in members) if v is not None
             )) if allowed else None,
             "message": (
                 f"{policy['confidence_label']}: {len(members)} comparable videos led by this source."
@@ -3268,11 +3600,25 @@ def _performance_diagnosis(
     baseline_policy = confidence_payload(sample_size)
     median_views = baseline.get("median_views")
     median_retention = baseline.get("median_retention_percentage")
-    if baseline_policy["learning_allowed"] and median_views is not None and views is not None:
-        if views >= float(median_views):
-            worked.append(f"Views are at or above the {baseline.get('window')} comparable median ({int(median_views)}).")
+    # The pair a verdict reads follows the baseline's measure: a Short's window
+    # total, a long video's views per covered day (window_outcome). Raw totals
+    # are the fallback when that pair is not known (coverage unknown).
+    own_value, peer_median, noun = views, median_views, "Views"
+    if views is not None and baseline.get("comparison_value") is not None and baseline.get("median_comparison_value") is not None:
+        own_value, peer_median = baseline["comparison_value"], baseline["median_comparison_value"]
+        if baseline.get("comparison_measure") == MEASURE_PER_COVERED_DAY:
+            noun = "Views per covered day"
+    if baseline_policy["learning_allowed"] and peer_median is not None and own_value is not None:
+        if own_value >= float(peer_median):
+            worked.append(f"{noun} are at or above the {baseline.get('window')} comparable median ({int(peer_median)}).")
         else:
-            improve.append(f"Views are below the {baseline.get('window')} comparable median ({int(median_views)}); test a stronger opening or packaging angle next time.")
+            # A comparison with the channel's own videos, never a cause: no
+            # packaging change is promised to move it.
+            improve.append(
+                f"{noun} are below the {baseline.get('window')} comparable median ({int(peer_median)}). "
+                "The comparison does not say why; audience retention and traffic sources in YouTube Studio "
+                "show whether viewers were not shown the video or did not stay."
+            )
     elif views is None:
         improve.append("No completed window has been collected yet, so this video is not compared with peers.")
     elif not labels_known:
@@ -3296,11 +3642,19 @@ def _performance_diagnosis(
             if retention >= float(median_retention):
                 worked.append(f"Average percentage viewed ({retention:.1f}%) is at or above the comparable median.")
             else:
-                improve.append(f"Average percentage viewed ({retention:.1f}%) is below the comparable median; improve first-frame readability and looping.")
-        elif retention >= 90:
-            worked.append(f"Average percentage viewed is currently {retention:.1f}%, a promising observation for a Short.")
-        elif age_hours >= 24 and retention < 70:
-            improve.append(f"Average percentage viewed is currently {retention:.1f}%; test faster text reveal, clearer contrast, and a cleaner loop.")
+                improve.append(
+                    f"Average percentage viewed ({retention:.1f}%) is below the comparable median; the retention "
+                    "graph in YouTube Studio shows where viewers left."
+                )
+        elif age_hours >= 24:
+            # YouTube publishes no "good" percentage viewed, so without peers
+            # the figure is reported and neither praised nor faulted (it used
+            # to be "promising" from 90% and a fault below 70%).
+            worked.append(
+                f"Observed average percentage viewed is {retention:.1f}%; this is descriptive. YouTube publishes no "
+                "benchmark for it, so it can be judged only against this channel's own comparable videos once "
+                "enough are measured."
+            )
     if like_rate is not None:
         worked.append(f"Observed like rate is {like_rate:.2f}% ({views} views); this is descriptive, not proof of a title or tag effect.")
 
@@ -3312,13 +3666,13 @@ def _performance_diagnosis(
     # verdict names only the missing peer comparison (see counts_toward_generation).
     elif not labels_known:
         verdict = "NO PEER BASELINE — a comparable label is unknown"
-    elif not baseline_policy["learning_allowed"] or median_views is None or views is None:
+    elif not baseline_policy["learning_allowed"] or peer_median is None or own_value is None:
         verdict = (
             "NO PEER BASELINE — too few peers of the same format, language, length and topic "
             f"at the {baseline.get('window')} window"
         )
     else:
-        verdict = "ABOVE BASELINE" if views >= float(median_views) else "BELOW BASELINE"
+        verdict = "ABOVE BASELINE" if own_value >= float(peer_median) else "BELOW BASELINE"
     return verdict, worked, improve
 
 
@@ -3353,6 +3707,11 @@ def _link_evidence(connection: sqlite3.Connection, link_id: int, youtube_video_i
     return {label: int(connection.execute(sql, (value,)).fetchone()[0]) for label, sql, value in counts}
 
 
+def _text_or_none(value: Any) -> str | None:
+    """A saved text value trimmed, or None when it is missing, empty or not text."""
+    return value.strip() or None if isinstance(value, str) else None
+
+
 def _rounded(value: Any) -> float | None:
     number = _optional_number(value)
     return round(number, 2) if number is not None else None
@@ -3370,11 +3729,16 @@ def _optional_int(value: Any) -> int | None:
     return int(number) if number is not None else None
 
 
+# The title and opportunity scores are computed before upload from wording and
+# public search results; in this tool's linked videos neither tracked views.
+_HEURISTIC_SCORES_NOTE = "These are pre-upload heuristic scores, not predictions of views."
+
+
 def _describe_trend(title_delta: float | None, opportunity_delta: float | None, total_runs: int) -> str:
     if total_runs < 6:
         return "Not enough analysis history yet to calculate a reliable trend."
     if (title_delta or 0) > 0 and (opportunity_delta or 0) > 0:
-        return "Recent analyses are trending stronger than the previous window."
+        return f"Recent analyses score higher than the previous window on both of the tool's heuristics. {_HEURISTIC_SCORES_NOTE}"
     if (title_delta or 0) < 0 and (opportunity_delta or 0) < 0:
-        return "Recent analyses are weaker than the previous window and should be reviewed."
-    return "Recent analyses are mixed versus the previous window."
+        return f"Recent analyses score lower than the previous window on both of the tool's heuristics. {_HEURISTIC_SCORES_NOTE}"
+    return f"Recent analyses are mixed versus the previous window. {_HEURISTIC_SCORES_NOTE}"

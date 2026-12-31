@@ -6,7 +6,9 @@ import { Textarea } from "@/components/ui/textarea";
 import { OptionSelect } from "@/components/common/OptionSelect";
 import { Panel } from "@/components/common/Panel";
 import { cn } from "@/lib/utils";
+import { TargetChannelPicker } from "@/components/creator/TargetChannelField";
 import {
+  AI_SHORTS_COST_NOTE,
   AI_SHORTS_LANGUAGE_OPTIONS,
   MOOD_MAX,
   PART_OPTIONS,
@@ -145,6 +147,14 @@ export function QuoteForm({
           <p className="text-xs text-muted-foreground">For the title, description and tags.</p>
         </div>
 
+        <TargetChannelPicker
+          compact
+          idPrefix="ai-shorts-channel"
+          choice={{ target_channel_mode: values.target_channel_mode, target_channel: values.target_channel }}
+          onChange={(choice) => onChange(choice)}
+          disabled={isPending}
+        />
+
         <div className="space-y-2 border-t border-border pt-4">
           <Button
             type="submit"
@@ -158,7 +168,7 @@ export function QuoteForm({
             {isPending ? "Writing…" : "Write Flow prompts"}
           </Button>
           <p id="ai-shorts-reason" className="text-xs leading-relaxed text-muted-foreground" aria-live="polite">
-            {blocker ?? "Uses up to 6 Gemini calls. No YouTube Data API quota; tags are checked against free YouTube search suggestions."}
+            {blocker ?? AI_SHORTS_COST_NOTE}
           </p>
         </div>
       </form>

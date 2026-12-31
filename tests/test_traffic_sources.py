@@ -19,6 +19,7 @@ from win_engine.api import routes
 from win_engine.core.config import Settings
 from win_engine.feedback.evidence_policy import EARLY_SIGNAL_MIN_SAMPLES
 from win_engine.feedback.history_store import HistoryStore, traffic_source_summary
+from win_engine.feedback.migrations import ClosingConnection
 from win_engine.feedback.snapshot_collector import SnapshotCollector
 from win_engine.integrations import youtube_channel
 from win_engine.integrations.youtube_channel import YouTubeChannelService
@@ -516,7 +517,7 @@ class CloudSyncTrafficTests(Base):
             cloud_sync_password="secret", cloud_sync_ssl_ca_path=__file__,
         ))
         self.assertEqual(service._stage_local_packages(), 1)
-        with sqlite3.connect(self.path) as connection:
+        with sqlite3.connect(self.path, factory=ClosingConnection) as connection:
             sync_uuid, revision, payload_json = connection.execute(
                 "SELECT sync_uuid,revision,payload_json FROM cloud_sync_outbox").fetchone()
             connection.execute("DELETE FROM cloud_sync_outbox")

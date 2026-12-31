@@ -221,13 +221,16 @@ class HistoryCalibrationTests(unittest.TestCase):
         self.assertEqual(result["excluded"], {
             "not_ownership_verified": 1, "missing_format_or_language": 1,
             "no_completed_snapshot": 2, "score_not_measured": 1, "coverage_unknown": 0,
+            "window_under_24_hours": 0,
         })
         self.assertEqual(result["links_considered"], 8)
 
     def test_outcomes_are_views_per_covered_day_and_unknown_coverage_is_left_out(self):
-        self.video("covered0001", 70, 960)
-        self.video("covered0002", 40, 480)
-        self.video("uncovered01", 55, 99999)
+        # Long videos: they are the ones compared per covered day. Shorts are compared
+        # on the window's total (tests/test_v3_integration_score_calibration.py).
+        self.video("covered0001", 70, 960, fmt="long_form")
+        self.video("covered0002", 40, 480, fmt="long_form")
+        self.video("uncovered01", 55, 99999, fmt="long_form")
         with self.store._connect() as connection:
             connection.execute("UPDATE video_performance_snapshots SET covered_hours = 192 WHERE youtube_video_id = 'covered0001'")
             connection.execute("UPDATE video_performance_snapshots SET covered_hours = 168 WHERE youtube_video_id = 'covered0002'")
@@ -251,7 +254,9 @@ class HistoryCalibrationTests(unittest.TestCase):
             {"opportunity_score": score, "views": views, "views_per_covered_day": per_day}
             for score, views, per_day in ((90, 300, 288.0), (80, 310, 290.0), (50, 400, 260.0), (20, 470, 240.0), (10, 480, 245.0))
         ]
-        group = _group_result("youtube_shorts", "english", members)
+        # A long-form group: for Shorts the direction follows the totals instead
+        # (tests/test_v3_integration_score_calibration.py).
+        group = _group_result("long_form", "english", members)
         self.assertEqual(group["direction"], "higher")
         self.assertEqual(group["higher_scoring"]["median_views_per_covered_day"], 289.0)
         self.assertEqual(group["lower_scoring"]["median_views_per_covered_day"], 242.5)

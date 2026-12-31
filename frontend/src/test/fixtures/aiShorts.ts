@@ -99,11 +99,19 @@ export const AI_SHORTS_PLAN: AiShortsPlan = {
       { package_id: "package-a", title: "The betrayal you were never meant to find #shorts", thumbnail_text: "They never told you" },
       { package_id: "package-b", title: "They would have never told you", thumbnail_text: "If you hadn't found out" },
     ],
+    // A verdict from the accuracy-checking gate (rules v3): every part reported.
     generation_quality: {
       verdict: "GREEN",
       warnings: [],
       issues: [],
       final_seo_quality: { status: "pass" },
+      rules_version: "v3-2026-12",
+      summary: "The titles and description say what the quote says.",
+      sections: {
+        format: { status: "pass", notes: [] },
+        accuracy: { status: "verified", checked_by: ["rules", "model"], rejected: [] },
+        tags: { status: "pass", searched: 2, not_searched: 0, not_found: 0, not_asked: 0, unknown: 0, fixed: ["yt", "shorts"], notes: [] },
+      },
     },
     generation_source: "gemini",
   },

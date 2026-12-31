@@ -1,0 +1,2 @@
+# Shell scripts run on Linux machines: always LF, whatever the checkout.
+*.sh text eol=lf

@@ -1,0 +1,389 @@
+{
+ "note": "Keyword evidence of the live hide-and-seek run that shipped yt and shorts only (24 Dec 2026). Candidate rows are copied as research produced them; the selection views are left out so select_final_tags makes them.",
+ "title": "You didn't lose me. You just stopped looking for me.",
+ "description": "You didn't lose me. You just stopped looking for me. Growing apart from someone who used to know exactly where to find you.\n\n#quotes #lifequotes #shorts",
+ "keyword_research": {
+  "status": "semantic_only",
+  "confidence": "limited_without_youtube_research",
+  "evidence_scope": "semantic_source_only",
+  "search_volume_available": false,
+  "search_demand_available": true,
+  "search_demand": {
+   "status": "ok",
+   "scope": "youtube_search_suggestions_not_volume",
+   "queries": [
+    "growing apart from childhood friends",
+    "childhood friend loss"
+   ],
+   "suggestions": {
+    "growing apart from childhood friends": [
+     "growing apart from best friend",
+     "growing apart from your best friend"
+    ],
+    "childhood friend loss": [
+     "best friend loss",
+     "best friend lost song"
+    ]
+   },
+   "grounded_suggestions": [],
+   "validated_keywords": [],
+   "explanation": "Phrases marked as validated appear in YouTube search predictions. Their position is an observed suggestion order, not measured popularity, search volume, or evidence of ranking potential."
+  },
+  "subject_terms": [
+   "cupboard",
+   "friend",
+   "friends"
+  ],
+  "primary_topic": "growing apart from childhood friends",
+  "semantic_source": "gemini",
+  "candidate_count": 6,
+  "candidates": [
+   {
+    "keyword": "growing apart from childhood friends",
+    "sources": [
+     "semantic"
+    ],
+    "source": "semantic",
+    "source_classification": "script_derived",
+    "classification": "core_topic",
+    "content_relevance_score": 42,
+    "visual_relevance_score": 0,
+    "source_support_score": 85,
+    "source_support": "validated direct interpretation of creator phrase: people who lost a close childhood friend by growing apart",
+    "research_evidence_score": 0,
+    "query_alignment_score": 4,
+    "intent_score": 16,
+    "specificity_score": 12,
+    "diversity_score": null,
+    "keyword_relevance_score": 86,
+    "evidence_count": 0,
+    "semantic_confirmed": false,
+    "semantic_evidence": {
+     "concept": "growing apart from childhood friends",
+     "source_phrase": "people who lost a close childhood friend by growing apart",
+     "relationship": "direct",
+     "source_scope": "content"
+    },
+    "unconfirmed_interpretation": false,
+    "cluster": "apart childhood",
+    "intent": "emotional_relatable",
+    "selection_reason": "Core Topic derived from semantic analysis and aligned with a planned query; no matching-result or search-volume claim is made.",
+    "reason": "Core Topic derived from semantic analysis and aligned with a planned query; no matching-result or search-volume claim is made."
+   },
+   {
+    "keyword": "childhood friend loss",
+    "sources": [
+     "semantic",
+     "semantic_cluster"
+    ],
+    "source": "semantic+semantic_cluster",
+    "source_classification": "script_derived",
+    "classification": "search_intent",
+    "content_relevance_score": 28,
+    "visual_relevance_score": 0,
+    "source_support_score": 33,
+    "source_support": "partial creator-source overlap",
+    "research_evidence_score": 0,
+    "query_alignment_score": 0,
+    "intent_score": 20,
+    "specificity_score": 12,
+    "diversity_score": null,
+    "keyword_relevance_score": 64,
+    "evidence_count": 0,
+    "semantic_confirmed": false,
+    "semantic_evidence": null,
+    "unconfirmed_interpretation": false,
+    "cluster": "emotional_loss",
+    "intent": "emotional_relatable",
+    "selection_reason": "Search Intent derived from semantic analysis; no search-volume claim is made.",
+    "reason": "Search Intent derived from semantic analysis; no search-volume claim is made."
+   },
+   {
+    "keyword": "growing apart quotes",
+    "sources": [
+     "semantic",
+     "semantic_cluster"
+    ],
+    "source": "semantic+semantic_cluster",
+    "source_classification": "script_derived",
+    "classification": "search_intent",
+    "content_relevance_score": 28,
+    "visual_relevance_score": 0,
+    "source_support_score": 0,
+    "source_support": "partial creator-source overlap",
+    "research_evidence_score": 0,
+    "query_alignment_score": 2,
+    "intent_score": 20,
+    "specificity_score": 12,
+    "diversity_score": null,
+    "keyword_relevance_score": 62,
+    "evidence_count": 0,
+    "semantic_confirmed": false,
+    "semantic_evidence": null,
+    "unconfirmed_interpretation": false,
+    "cluster": "apart growing",
+    "intent": "emotional_relatable",
+    "selection_reason": "Search Intent derived from semantic analysis and aligned with a planned query; no matching-result or search-volume claim is made.",
+    "reason": "Search Intent derived from semantic analysis and aligned with a planned query; no matching-result or search-volume claim is made."
+   },
+   {
+    "keyword": "childhood friendship",
+    "sources": [
+     "semantic"
+    ],
+    "source": "semantic",
+    "source_classification": "script_derived",
+    "classification": "secondary_topic",
+    "content_relevance_score": 28,
+    "visual_relevance_score": 0,
+    "source_support_score": 0,
+    "source_support": "partial creator-source overlap",
+    "research_evidence_score": 0,
+    "query_alignment_score": 0,
+    "intent_score": 15,
+    "specificity_score": 12,
+    "diversity_score": null,
+    "keyword_relevance_score": 55,
+    "evidence_count": 0,
+    "semantic_confirmed": false,
+    "semantic_evidence": null,
+    "unconfirmed_interpretation": false,
+    "cluster": "childhood friendship",
+    "intent": "emotional_relatable",
+    "selection_reason": "Secondary Topic derived from semantic analysis; no search-volume claim is made.",
+    "reason": "Secondary Topic derived from semantic analysis; no search-volume claim is made."
+   },
+   {
+    "keyword": "lost connections",
+    "sources": [
+     "semantic"
+    ],
+    "source": "semantic",
+    "source_classification": "script_derived",
+    "classification": "secondary_topic",
+    "content_relevance_score": 28,
+    "visual_relevance_score": 0,
+    "source_support_score": 0,
+    "source_support": "partial creator-source overlap",
+    "research_evidence_score": 0,
+    "query_alignment_score": 0,
+    "intent_score": 15,
+    "specificity_score": 12,
+    "diversity_score": null,
+    "keyword_relevance_score": 55,
+    "evidence_count": 0,
+    "semantic_confirmed": false,
+    "semantic_evidence": null,
+    "unconfirmed_interpretation": false,
+    "cluster": "connections lost",
+    "intent": "emotional_relatable",
+    "selection_reason": "Secondary Topic derived from semantic analysis; no search-volume claim is made.",
+    "reason": "Secondary Topic derived from semantic analysis; no search-volume claim is made."
+   },
+   {
+    "keyword": "emotional distance",
+    "sources": [
+     "semantic"
+    ],
+    "source": "semantic",
+    "source_classification": "script_derived",
+    "classification": "secondary_topic",
+    "content_relevance_score": 14,
+    "visual_relevance_score": 0,
+    "source_support_score": 0,
+    "source_support": "partial creator-source overlap",
+    "research_evidence_score": 0,
+    "query_alignment_score": 0,
+    "intent_score": 15,
+    "specificity_score": 7,
+    "diversity_score": null,
+    "keyword_relevance_score": 36,
+    "evidence_count": 0,
+    "semantic_confirmed": false,
+    "semantic_evidence": null,
+    "unconfirmed_interpretation": false,
+    "cluster": "emotional_absence",
+    "intent": "emotional_relatable",
+    "selection_reason": "Secondary Topic derived from semantic analysis; no search-volume claim is made.",
+    "reason": "Secondary Topic derived from semantic analysis; no search-volume claim is made."
+   }
+  ],
+  "content_terms": [
+   "again",
+   "almost",
+   "always",
+   "apart",
+   "childhood",
+   "connections",
+   "cupboard",
+   "didn't",
+   "distance",
+   "door",
+   "feel",
+   "found",
+   "friend",
+   "friends",
+   "friendship",
+   "growing",
+   "happy",
+   "here",
+   "hid",
+   "hide",
+   "i'm",
+   "if",
+   "it",
+   "left",
+   "liked",
+   "little",
+   "looking",
+   "lose",
+   "lost",
+   "me",
+   "open",
+   "opened",
+   "said",
+   "same",
+   "second",
+   "seek",
+   "slowly",
+   "sounded",
+   "stopped",
+   "terrible",
+   "thought",
+   "today",
+   "understood",
+   "you"
+  ],
+  "visual_terms": [
+   "80s",
+   "animated",
+   "anime",
+   "style"
+  ]
+ },
+ "creator_brief": {
+  "content": "I always hid in the same cupboard. You thought I was terrible at hide and seek. I left the door open a little. I liked how happy you sounded when you found me. I opened it again today. For a second, I almost said, I'm here. You didn't lose me. You just stopped looking for me.",
+  "topic": "you didn't lose me",
+  "target_audience": "people who lost a close childhood friend by growing apart",
+  "viewer_promise": "Feel understood if a friend slowly stopped looking for you",
+  "unique_angle": "As a boy he left the cupboard door open so his friend could find him; years later he opens the same cupboard and nobody is looking",
+  "proof": "",
+  "video_format": "youtube_shorts",
+  "title_style": "balanced",
+  "thumbnail_idea": "A strip of light on his crying face: NOBODY CAME LOOKING",
+  "language": "english",
+  "region": "global",
+  "duration_seconds": 29.0,
+  "exact_quote": "You didn't lose me. You just stopped looking for me.",
+  "on_screen_text": "You didn't lose me. You just stopped looking for me.",
+  "voice_over": "present",
+  "visual_requirements": "80s anime style animated Short",
+  "factual_claims": "",
+  "claim_restrictions": "Do not add facts, events, relationships, evidence, or outcomes not present in the creator source.",
+  "creator_intent": "Preserve and package the exact emotional idea without inventing events.",
+  "content_constraints": "Use the quote word for word. Keep it sad and honest. No advice, no self-help promises, no claims about results.",
+  "field_provenance": {
+   "topic": {
+    "source": "inferred",
+    "value": "you didn't lose me",
+    "reason": "Extracted from the creator's source text."
+   },
+   "target_audience": {
+    "source": "creator_supplied",
+    "value": "people who lost a close childhood friend by growing apart",
+    "reason": ""
+   },
+   "language": {
+    "source": "inferred",
+    "value": "english",
+    "reason": "Request default unless changed by the creator."
+   },
+   "region": {
+    "source": "inferred",
+    "value": "global",
+    "reason": "Request default unless changed by the creator."
+   },
+   "video_format": {
+    "source": "creator_supplied",
+    "value": "youtube_shorts",
+    "reason": ""
+   },
+   "duration_seconds": {
+    "source": "creator_supplied",
+    "value": 29.0,
+    "reason": ""
+   },
+   "exact_quote": {
+    "source": "creator_supplied",
+    "value": "You didn't lose me. You just stopped looking for me.",
+    "reason": ""
+   },
+   "on_screen_text": {
+    "source": "creator_supplied",
+    "value": "You didn't lose me. You just stopped looking for me.",
+    "reason": ""
+   },
+   "voice_over": {
+    "source": "creator_supplied",
+    "value": "present",
+    "reason": ""
+   },
+   "visual_requirements": {
+    "source": "creator_supplied",
+    "value": "80s anime style animated Short",
+    "reason": ""
+   },
+   "factual_claims": {
+    "source": "unknown",
+    "value": "",
+    "reason": ""
+   },
+   "claim_restrictions": {
+    "source": "inferred",
+    "value": "Do not add facts, events, relationships, evidence, or outcomes not present in the creator source.",
+    "reason": ""
+   },
+   "creator_intent": {
+    "source": "inferred",
+    "value": "Preserve and package the exact emotional idea without inventing events.",
+    "reason": ""
+   },
+   "content_constraints": {
+    "source": "creator_supplied",
+    "value": "Use the quote word for word. Keep it sad and honest. No advice, no self-help promises, no claims about results.",
+    "reason": ""
+   },
+   "viewer_promise": {
+    "source": "creator_supplied",
+    "value": "Feel understood if a friend slowly stopped looking for you",
+    "reason": ""
+   },
+   "unique_angle": {
+    "source": "creator_supplied",
+    "value": "As a boy he left the cupboard door open so his friend could find him; years later he opens the same cupboard and nobody is looking",
+    "reason": ""
+   },
+   "proof": {
+    "source": "unknown",
+    "value": "",
+    "reason": ""
+   },
+   "title_style": {
+    "source": "inferred",
+    "value": "balanced",
+    "reason": ""
+   },
+   "thumbnail_idea": {
+    "source": "creator_supplied",
+    "value": "A strip of light on his crying face: NOBODY CAME LOOKING",
+    "reason": ""
+   }
+  }
+ },
+ "script": "I always hid in the same cupboard. You thought I was terrible at hide and seek. I left the door open a little. I liked how happy you sounded when you found me. I opened it again today. For a second, I almost said, I'm here. You didn't lose me. You just stopped looking for me.",
+ "hashtags": [
+  "#quotes",
+  "#lifequotes",
+  "#shorts"
+ ]
+}

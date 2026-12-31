@@ -13,3 +13,5 @@ httplib2==0.32.0
 google-auth-oauthlib==1.2.2
 cryptography==50.0.1
 PyMySQL==1.1.1
+# zoneinfo needs an IANA time zone database; Windows has none (Pacific-day windows, upload timing). Linux reads the system one first.
+tzdata==2026.6

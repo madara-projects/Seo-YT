@@ -6,17 +6,20 @@ copied directly into the final tag list.
 
 from __future__ import annotations
 
+import logging
 import re
 import unicodedata
 from functools import lru_cache
 from typing import Any, Iterable
 
 from win_engine.analysis.generation_quality import (
+    label_breaks_restrictions,
     has_unsupported_instructional_framing,
     is_short_content,
     source_requires_noninstructional_framing,
 )
 from win_engine.analysis.search_opportunities import UNSUPPORTED_ADJACENT_CONTEXT
+from win_engine.analysis.source_cues import is_known_long_video
 from win_engine.analysis.source_relevance import source_matches, broad_mood_only
 from win_engine.analysis.text_tokens import (
     JOINERS,
@@ -27,17 +30,41 @@ from win_engine.analysis.text_tokens import (
 )
 from win_engine.analysis.topic_lock import infer_category, source_casing_map
 from win_engine.analysis.transliteration import has_tamil, phonetic_keys, phonetic_match
-from win_engine.ingestion.search_suggest import demand_rank, suggestion_index
+from win_engine.ingestion.search_suggest import (
+    MATCH_EXACT,
+    SEARCHED_RULE,
+    closest_suggestion,
+    demand_rank,
+    match_words,
+    normalize_phrase,
+    suggestion_index,
+)
+
+logger = logging.getLogger(__name__)
 
 
 _FORMAT_GENERIC = {"short", "shorts", "yt", "video", "videos", "youtube", "content", "viral", "trending", "fyp"}
-# The creator's format tags for every Short: a strategy choice, not search evidence.
+# The owner's two fixed tags, carried by every Short in every path. They are a
+# standing choice of the channel owner, not search evidence: never looked up,
+# never scored, never dropped, never listed as rejected, always the last two.
 _PREFERRED_SHORT_TAGS = ("yt", "shorts")
+FIXED_SHORT_TAGS = _PREFERRED_SHORT_TAGS
+
+# What YouTube's search suggestions say about one tag (confirm_final_tag_demand).
+DEMAND_SEARCHED = "searched"    # the tag is a suggestion; or, for a tag of two or more words, the tag plus one word is
+DEMAND_NOT_FOUND = "not_found"  # YouTube was asked about the tag and returned nothing close
+DEMAND_NOT_ASKED = "not_asked"  # no lookup could be made (turned off, failed, over the limit)
+DEMAND_FIXED = "fixed"          # the owner's fixed tag: never asked about
 _BROAD_EMOTIONAL_TERMS = {
     "emotion", "emotional", "feelings", "healing", "hurt", "loneliness", "lonely",
     "motivation", "pain", "sad", "sadness", "selfcare", "self-care",
 }
 _TOPIC_GENERIC = {"quote", "quotes", "emotional", "reflection", "reflections", "melancholy", "melancholic", "mood", "moods", "relatable", "deep", "motivation", "sad", "cinematic", "aesthetics", "finding", "watching", "moody", "atmospheric", "personal", "meaningful"}
+# Stopwords for relevance that still name a subject of their own: a phrase
+# that adds one the creator never wrote ("stop waiting for motivation") is not
+# grounded. Tone and manner words ("deep", "emotional", "personal") only
+# colour a quote search; "sad" has its own check (_unvoiced_mood).
+_SUBJECT_STOPWORDS = {"motivation", "reflection", "reflections"}
 _STOP = _FORMAT_GENERIC | _TOPIC_GENERIC | {"the", "and", "with", "from", "that", "this", "your", "about", "in", "of", "on", "at", "into", "when", "what", "how", "was", "were", "have", "has", "for", "are", "but", "not", "just"}
 _VISUAL_TERMS = {"road", "traffic", "sunset", "sunrise", "sky", "rain", "rainy", "night", "moon", "beach", "mountain", "footage", "visual", "scene", "cloud", "clouds", "tree", "trees", "background", "backgrounds", "moving", "dark", "evening"}
 _NOISY_TERMS = {"instagram", "whatsapp", "status", "sadstatus", "aesthetic", "aha9a"}
@@ -119,8 +146,17 @@ def build_keyword_research(
     )
     entity_rows = list(entity_signals)
     reflective = bool(quote) or source_requires_noninstructional_framing(script, brief)
+    quote_short = bool(quote) and is_short_content(script, brief)
+    search_themes = quote_search_themes(quote) if quote_short else []
     subjects = subject_terms(
-        sem, entity_rows, source_terms, themes=quote_themes(quote, script) if reflective else (),
+        sem,
+        # Entity signals are capitalised runs of the text; in a quote Short's
+        # narration they are sentence openings ("Have", "In January", "Turn").
+        # As the only subjects of "Some people don't leave all at once" they
+        # blocked every search-suggestion lookup, so no tag was ever checked.
+        [] if quote_short else entity_rows,
+        source_terms,
+        themes=[*quote_themes(quote, script), *_theme_subject_words(search_themes)] if reflective else (),
     )
     # The background ("rainy road with vehicles") decorates the video; words
     # only it mentions are not what the video is about.
@@ -145,6 +181,11 @@ def build_keyword_research(
             _add(candidates, entity.get("entity"), "entity", "entity", content_terms, visual_terms)
     for audience in sem.get("audience") or []:
         _add(candidates, audience, "semantic", "audience", content_terms, visual_terms, semantic_evidence=semantic_evidence)
+    # The theme the quote itself names, as viewers search it ("december quotes",
+    # "new year quotes"). Scored like any candidate: a broad mood ("healing
+    # quotes") still needs a search suggestion or matching results.
+    for theme in search_themes:
+        _add(candidates, f"{theme} quotes", "quote_theme", "search_intent", content_terms, visual_terms)
     # Focused planner queries are deterministic combinations of creator-backed
     # concepts (for example ``silence in grief``).  They are often better
     # search phrases than isolated quote words, so admit them as candidates
@@ -281,9 +322,45 @@ def select_final_tags(
         str(item.get("keyword") or ""): dict(item) for item in research.get("candidates") or []
         if isinstance(item, dict) and item.get("keyword")
     }
-    demand_index = suggestion_index(research.get("search_demand"))
+    if short_requested:
+        # The owner's fixed tags are added at the end; saved or foreign research
+        # that lists them as candidates must not get them judged and "rejected".
+        for key in [key for key in indexed if _normalize(key) in _PREFERRED_SHORT_TAGS]:
+            del indexed[key]
+    # Saved or foreign research can carry anything under "search_demand" (a
+    # string, a list, phrases that are not text). Only the answered queries
+    # with lists of phrases are read; the rest is treated as no lookup at all.
+    saved_demand = research.get("search_demand")
+    demand: dict[str, Any] = (
+        {**saved_demand, "suggestions": _suggestion_lists(saved_demand)}
+        if isinstance(saved_demand, dict) and saved_demand else {}
+    )
+    demand_index = _demand_index(demand)
     subjects = set(research.get("subject_terms") or [])
     source_terms = _source_terms(script, brief)
+    # What grounds a tag the writer proposed: the video's content, or what
+    # the creator told the tool the video is about and who it is for. With no
+    # research (a spent quota, suggestions off) the content terms are the
+    # script's words alone, and "childhood friend quotes" on a script that
+    # never says "friend" was refused although the creator's own angle and
+    # audience say exactly that: the Short shipped with yt and shorts only.
+    # A tag grounded only that way must have every word in the creator's own
+    # material, so one shared word cannot bring in a subject nobody stated
+    # ("missing a partner" beside "people missing someone at Christmas").
+    stated_terms = _creator_stated_terms(brief)
+    writer_terms = content_terms | stated_terms
+    writer_source_terms = source_terms | stated_terms
+    # The audience line and the viewer promise say who the video is for, not
+    # what it says ("For anyone who wants to cure diabetes naturally" beside a
+    # script about a walk). They ground nothing by themselves: a Short's
+    # writer tag whose words are all there may go on probation, where the
+    # model review of the final package decides, and nowhere else.
+    audience_terms = _creator_audience_terms(brief) if short_requested else set()
+    # The creator's own words, a possessive read as its noun ("York's" says "York").
+    own_terms = writer_source_terms | {
+        word[:-2] for word in writer_source_terms if word.endswith(("'s", "’s")) and len(word) > 3}
+    negated = _negated_roots(script, quote, brief.get("on_screen_text"), brief.get("unique_angle"),
+                             brief.get("claim_restrictions")) if short_requested else set()
 
     # Model tags are suggestions, not authority. They need semantic support and
     # cannot create an unsupported niche or bypass the same validation rules.
@@ -293,30 +370,93 @@ def select_final_tags(
             key = _normalize(text)
             if not key or key in indexed:
                 continue
-            classification, rejected = _classify(key, "model", content_terms, visual_terms)
-            searched = _validated_demand_rank(key, demand_index, subjects) is not None
-            if rejected or (_is_broad_emotional(key) and not searched) or not _semantic_support(key, content_terms):
-                rejected_candidates.append({
-                    "keyword": key or str(text),
-                    "reason": rejected or ("broad_term_without_research_evidence" if _is_broad_emotional(key) else "missing_semantic_support"),
-                    "source": "model_suggestion",
-                })
+            # The owner's fixed tags are appended below. A writer repeating
+            # them proposed nothing, so they are not recorded as rejected
+            # "generic" candidates beside a final list that contains them.
+            if short_requested and key in _PREFERRED_SHORT_TAGS:
                 continue
-            entry = _model_entry(key, classification, content_terms, visual_terms, source_terms)
+            in_content = _semantic_support(key, content_terms)
+            # Grounded by the creator's stated angle, quote or on-screen text alone.
+            stated_only = not in_content and bool(stated_terms) and _semantic_support(key, writer_terms)
+            # Or only with the audience line and the viewer promise counted in.
+            audience_only = (not in_content and bool(audience_terms)
+                             and _semantic_support(key, writer_terms | audience_terms))
+            searched = _validated_demand_rank(key, demand_index, subjects) is not None
+            broad = _is_broad_emotional(key) and not searched
+            entry = None
+            refusal = "broad_term_without_research_evidence" if broad else "missing_semantic_support"
+            if not broad and in_content:
+                classification, rejected = _classify(key, "model", content_terms, visual_terms)
+                if rejected:
+                    refusal = rejected
+                else:
+                    entry = _model_entry(key, classification, content_terms, visual_terms, source_terms)
+                    # One shared word made a writer's tag "in the content":
+                    # "mrbeast subway", "fortnite subway tracks" and "subway
+                    # terror attack" (the script: "This is not about
+                    # terrorism") shipped unread when the review was down. A
+                    # Short's writer tag stands by itself only when every
+                    # word of it is the creator's and it names nothing the
+                    # source negates; otherwise the model review is its judge.
+                    if short_requested and (
+                        _source_support(key, own_terms)[0] < 100 or _names_negated(key, negated)
+                    ):
+                        entry["grounded_by"] = _PARTLY_GROUNDED
+            elif not broad and (stated_only or audience_only):
+                # Grounded only that way, every word of the tag must be in the
+                # creator's own material.
+                refusal = "weak_source_support" if stated_only else refusal
+                if stated_only:
+                    classification, rejected = _classify(key, "model", writer_terms, visual_terms)
+                    candidate = None if rejected else _model_entry(
+                        key, classification, writer_terms, visual_terms, writer_source_terms)
+                    if rejected:
+                        refusal = rejected
+                    elif int(candidate.get("source_support_score") or 0) >= 100:
+                        entry = candidate
+                        entry["grounded_by"] = "creator_brief"
+                        entry["selection_reason"] = entry["reason"] = _WRITER_BRIEF_GROUNDED_REASON
+                        if short_requested and _names_negated(key, negated):
+                            entry["grounded_by"] = _PARTLY_GROUNDED
+                if entry is None and audience_only:
+                    wide = writer_terms | audience_terms
+                    classification, rejected = _classify(key, "model", wide, visual_terms)
+                    candidate = None if rejected else _model_entry(
+                        key, classification, wide, visual_terms, writer_source_terms | audience_terms)
+                    if candidate is not None and int(candidate.get("source_support_score") or 0) >= 100:
+                        entry = candidate
+                        # Honest numbers: its support in what the video says, which is low.
+                        entry["source_support_score"], _ = _source_support(key, writer_source_terms)
+                        entry["source_support"] = (
+                            "words of the creator's audience line or viewer promise, not of the script")
+                        entry["grounded_by"] = _AUDIENCE_GROUNDED
+                        entry["selection_reason"] = entry["reason"] = _WRITER_AUDIENCE_GROUNDED_REASON
+                    elif candidate is not None or not stated_only:
+                        refusal = "weak_source_support" if candidate is not None else (rejected or refusal)
+            if entry is None:
+                rejected_candidates.append({"keyword": key or str(text), "reason": refusal, "source": "model_suggestion"})
+                continue
             _annotate_demand(entry, demand_index, subjects)
             indexed[key] = entry
 
     eligible: list[dict[str, Any]] = []
+    probation_pool: list[dict[str, Any]] = []
     rejected_count = 0
+    # What the creator wrote, their audience note included ("people reflecting
+    # on a hard year" grounds "year end reflection"), for _adds_unwritten_subject.
+    subject_sources = source_terms | content_terms | (
+        set(_words(str(brief.get("target_audience") or ""))) if _brief_field_is_creator_supplied(brief, "target_audience")
+        else set()
+    )
     subject_text = _subject_text(script, brief)
     painful = _voices_pain(script, brief)
     app_roots = _app_brief_roots(script, brief)
     footage_roots = _footage_roots(script, brief)
-    unresearched = not research.get("candidates") and not research.get("search_demand")
+    unresearched = not research.get("candidates") and not demand
     for item in indexed.values():
         entry = dict(item)
         keyword = str(entry.get("keyword") or "")
-        if non_instructional and _ambiguous_predictions(keyword, research.get("search_demand") or {}, source_terms):
+        if non_instructional and _ambiguous_predictions(keyword, demand, source_terms):
             rejected_count += 1
             rejected_candidates.append({"keyword": keyword, "reason": "ambiguous_search_predictions", "source": entry.get("source")})
             continue
@@ -338,6 +478,16 @@ def select_final_tags(
             rejected_count += 1
             rejected_candidates.append({"keyword": entry.get("keyword"), "reason": "mood_not_in_source", "source": entry.get("source")})
             continue
+        if _adds_unwritten_subject(entry.get("keyword"), subject_sources):
+            rejected_count += 1
+            rejected_candidates.append({"keyword": entry.get("keyword"), "reason": "subject_not_in_source", "source": entry.get("source")})
+            continue
+        # The creator's restrictions bind a tag like any other copy ("cure
+        # diabetes naturally" beside "Never say it cures or treats diabetes").
+        if label_breaks_restrictions(str(entry.get("keyword") or ""), str(script or ""), brief):
+            rejected_count += 1
+            rejected_candidates.append({"keyword": entry.get("keyword"), "reason": "restricted_claim", "source": entry.get("source")})
+            continue
         if _uses_app_brief_text(entry.get("keyword"), app_roots):
             rejected_count += 1
             rejected_candidates.append({"keyword": entry.get("keyword"), "reason": "app_brief_text", "source": entry.get("source")})
@@ -356,15 +506,32 @@ def select_final_tags(
             rejected_count += 1
             rejected_candidates.append({"keyword": entry.get("keyword"), "reason": "footage_not_topic", "source": entry.get("source")})
             continue
-        reject_reason = _reject_reason(entry, title, quote, content_terms)
+        by_audience = entry.get("grounded_by") == _AUDIENCE_GROUNDED
+        # A writer tag that does not stand by itself: the model review is its judge.
+        on_trial = by_audience or entry.get("grounded_by") == _PARTLY_GROUNDED
+        reject_reason = _reject_reason(
+            entry, title, quote, writer_terms | audience_terms if by_audience
+            else writer_terms if entry.get("grounded_by") == "creator_brief" else content_terms)
         if reject_reason:
             rejected_count += 1
             rejected_candidates.append({"keyword": entry.get("keyword"), "reason": reject_reason, "source": entry.get("source")})
             continue
-        if int(entry.get("source_support_score") or 0) < 50:
+        # Word overlap with the script is a poor judge of a topic phrase
+        # ("childhood friendship" on a script that says "my friend" and "when
+        # we were little"). The candidate is still rejected here, as before;
+        # when no later rule refuses it either, it is remembered as one that
+        # may go on probation (see _take_probation_tags).
+        weak = int(entry.get("source_support_score") or 0) < 50 or on_trial
+        if weak:
             rejected_count += 1
             rejected_candidates.append({"keyword": entry.get("keyword"), "reason": "weak_source_support", "source": entry.get("source")})
-            continue
+            if not short_requested or "entity" in {str(entry.get("source")), *map(str, entry.get("sources") or [])}:
+                continue
+            # Probation is for a phrase that shares too few of the creator's
+            # words, never for one that shares none ("cryptocurrency
+            # investing" beside a quote about small steps is another subject).
+            if _source_support(str(entry.get("keyword") or ""), own_terms | _creator_audience_terms(brief))[0] <= 0:
+                continue
         # The brief's own prose ("deep emotional resonance relatable truth and
         # life", "a relatable quiet reflection about surviving life") is what
         # the creator wrote to the tool, not what viewers search; a Short's
@@ -375,39 +542,51 @@ def select_final_tags(
             else None
         )
         if brief_reason:
-            rejected_count += 1
-            rejected_candidates.append({"keyword": entry.get("keyword"), "reason": brief_reason, "source": entry.get("source")})
+            if not weak:
+                rejected_count += 1
+                rejected_candidates.append({"keyword": entry.get("keyword"), "reason": brief_reason, "source": entry.get("source")})
             continue
         # One-letter model names carry the whole difference: "xbox series s"
         # passed as grounded on a video about the Series X.
         if _foreign_single_letters(entry.get("keyword"), source_letters):
-            rejected_count += 1
-            rejected_candidates.append({"keyword": entry.get("keyword"), "reason": "model_letter_not_in_source", "source": entry.get("source")})
+            if not weak:
+                rejected_count += 1
+                rejected_candidates.append({"keyword": entry.get("keyword"), "reason": "model_letter_not_in_source", "source": entry.get("source")})
             continue
         # Entity signals are lifted from competitor titles. A name the creator
         # only partly used ("No Repeat Home" from "No Repeat Home Workout")
         # names a different video, unless viewers demonstrably search it.
+        # On a quote Short they are capitalised runs of the narration or of a
+        # competitor's title ("Hard This Year" from "Mahadev Knows How Hard
+        # This Year Has Been"), and the suggestion lookup that "confirmed" it
+        # was seeded with the phrase itself, so only the creator's own words count.
         if (
             entry.get("source") == "entity"
             and int(entry.get("source_support_score") or 0) < 100
-            and not entry.get("demand_validated")
+            and (not entry.get("demand_validated") or (quote and short_requested))
         ):
             rejected_count += 1
             rejected_candidates.append({"keyword": entry.get("keyword"), "reason": "entity_not_in_source", "source": entry.get("source")})
             continue
         # Without research (the AI Shorts path makes none) a writer's tag has no
         # evidence to score; one the source's own words support is kept.
-        quote_grounded = unresearched and entry.get("source") == "model" and int(entry.get("source_support_score") or 0) >= 50
-        if int(entry.get("keyword_relevance_score") or 0) < 50 and not quote_grounded:
-            rejected_count += 1
-            rejected_candidates.append({"keyword": entry.get("keyword"), "reason": "below_minimum_tag_quality", "source": entry.get("source")})
+        quote_grounded = unresearched and entry.get("source") == "model" and (
+            int(entry.get("source_support_score") or 0) >= 50 or on_trial)
+        if int(entry.get("keyword_relevance_score") or 0) < 50 and not quote_grounded and not by_audience:
+            if not weak:
+                rejected_count += 1
+                rejected_candidates.append({"keyword": entry.get("keyword"), "reason": "below_minimum_tag_quality", "source": entry.get("source")})
+            continue
+        if weak:
+            # Refused for low word overlap and for nothing else.
+            probation_pool.append(entry)
             continue
         eligible.append(entry)
     eligible.sort(key=lambda item: (-item["keyword_relevance_score"], item["keyword"]))
     if short_requested:
-        # A Short has five tag slots. Phrases viewers really type fill them
-        # first; a high-scoring interpretation such as "trust violation" had
-        # been taking the slots of "betrayal quotes".
+        # Phrases viewers really type fill a Short's tag slots first; a
+        # high-scoring interpretation such as "trust violation" had been
+        # taking the slots of "betrayal quotes".
         eligible.sort(key=lambda item: not item.get("demand_validated"))
     if quote and non_instructional:
         # Descriptive modifiers are not distinct subjects: deep hurt quotes
@@ -423,24 +602,61 @@ def select_final_tags(
             distinct.append(item)
         eligible = distinct
     primary_codes ={token for token in _tokens(research.get("primary_topic")) if _MODEL_CODE_RE.fullmatch(token)}
-    # A phrase YouTube was asked about and has no completions for is one
-    # nobody types ("vlookup sumif if formula chatgpt").
-    unsearched = {
-        _normalize(query) for query, rows in ((research.get("search_demand") or {}).get("suggestions") or {}).items()
-        if not rows
-    }
-    chosen = _diverse_tag_selection(eligible, limit=5 if short_requested else 12, subjects=subjects,
-                                    primary_codes=primary_codes, unsearched=unsearched)
+    # What the lookups made so far say about each phrase. This step makes no
+    # request of its own; confirm_final_tag_demand asks about the final tags
+    # nobody has asked about yet.
+    answered = _answered_queries(demand)
+    for item in eligible:
+        _stamp_demand_state(item, *_known_demand_state(item["keyword"], demand_index, answered),
+                            evidence_present=bool(demand_index or answered))
+    # A phrase YouTube was asked about and has nothing close for is one nobody
+    # types ("vlookup sumif if formula chatgpt", "santa delivery math").
+    unsearched = {item["keyword"] for item in eligible if item.get("demand_state") == DEMAND_NOT_FOUND}
+    fixed_tags = list(_PREFERRED_SHORT_TAGS) if short_requested else []
+    pool, variant_reasons = eligible, {}
     if short_requested:
-        chosen_keywords = {item["keyword"] for item in chosen}
-        for tag in _PREFERRED_SHORT_TAGS:
-            if tag not in chosen_keywords:
-                chosen.append(_platform_tag_entry(tag))
+        # Tags play a minimal role on a Short: two phrases of one family at
+        # most and no filler variants, whatever the suggestions say. Then a
+        # phrase YouTube has nothing for is left out, not shipped as if
+        # researched; it returns only to a list with fewer than three tags.
+        pool, variant_reasons = _without_near_duplicates(eligible)
+        pool = [item for item in pool if item["keyword"] not in unsearched]
+    chosen = _diverse_tag_selection(pool, limit=SHORT_SUBJECT_TAG_LIMIT if short_requested else 12,
+                                    subjects=subjects, primary_codes=primary_codes, unsearched=unsearched,
+                                    short=short_requested, reserved=fixed_tags)
+    if short_requested:
+        chosen = _keep_three_subject_tags(chosen, eligible, unsearched, reserved=fixed_tags)
+    # YouTube's one stated use for tags: a name viewers spell another way.
+    variant = _spelling_variant_entry(
+        chosen, demand, subjects, source_terms, f"{script}\n{brief.get('content') or ''}\n{quote}",
+        short=short_requested, limit=SHORT_SUBJECT_TAG_LIMIT if short_requested else 12, reserved=fixed_tags,
+    )
+    if variant:
+        chosen.append(variant)
+    # The owner's fixed tags close every Short's list, in this order.
+    chosen = [item for item in chosen if item["keyword"] not in fixed_tags]
+    if short_requested:
+        on_probation = _take_probation_tags(
+            chosen, probation_pool, demand_index, _answered_queries(demand), reserved=fixed_tags,
+            quote_short=bool(quote and non_instructional))
+        if on_probation:
+            chosen.extend(on_probation)
+            taken = {item["keyword"] for item in on_probation}
+            rejected_candidates = [
+                item for item in rejected_candidates
+                if not (item.get("keyword") in taken and item.get("reason") == "weak_source_support")
+            ]
+            rejected_count = max(0, rejected_count - len(taken))
+    chosen.extend(_platform_tag_entry(tag) for tag in fixed_tags)
     tags = [item["keyword"] for item in chosen]
     chosen_keys = set(tags)
     for item in eligible:
         if item["keyword"] not in chosen_keys:
-            rejected_candidates.append({"keyword": item["keyword"], "reason": "duplicate_or_low_diversity", "source": item.get("source")})
+            reason = variant_reasons.get(item["keyword"]) or (
+                "no_youtube_search_suggestion" if short_requested and item["keyword"] in unsearched
+                else "duplicate_or_low_diversity"
+            )
+            rejected_candidates.append({"keyword": item["keyword"], "reason": reason, "source": item.get("source")})
     baseline = _diverse(
         [item for item in eligible if item.get("source_classification") == "script_derived"],
         limit=10,
@@ -466,9 +682,16 @@ def select_final_tags(
                 "matching_result_count": item.get("evidence_count"),
                 "query_alignment_score": item.get("query_alignment_score"),
                 "score": item.get("keyword_relevance_score"),
+                "demand_state": item.get("demand_state"),
+                **({"probation": True} if item.get("probation") is True else {}),
             }
             for item in chosen
         ],
+        "probation_tags": [item["keyword"] for item in chosen if item.get("probation") is True],
+        "fixed_tags": fixed_tags,
+        "tag_demand_summary": _demand_summary(chosen),
+        "tag_demand_states": {item["keyword"]: item.get("demand_state") for item in chosen},
+        "tag_field": tag_field_report(tags),
         "selected_result_evidence": {
             "tags_with_matching_results": [
                 item["keyword"] for item in chosen
@@ -499,7 +722,21 @@ def select_final_tags(
             "candidates_rejected_at_selection": rejected_count,
             "candidates_selected": len(chosen),
         },
-        "selection_policy": "Tags are atomic source-grounded search concepts. Multi-word result evidence requires strict phrase-term coverage; planned-query alignment is scored separately and is never represented as search volume. A second tag from the same topic family is retained only when it independently clears 72 or has matching-result evidence and keeps the selected subject-tag average at or above 72. Weak generic, visual-only, title-copy, quote-copy, malformed, duplicate, competitor-derived, and unsupported candidates are excluded; visual context is capped at one tag. The creator-preferred yt and shorts platform tags are appended only for Shorts.",
+        "selection_policy": (
+            "Tags are few, source-grounded phrases; YouTube says tags play a minimal role and mainly help with "
+            "misspellings, so the list is never padded and no count is a target. " + SEARCHED_RULE + " "
+            "A Short left with fewer than three subject tags takes its best phrases that were refused only for low "
+            "word overlap with the script: they are on probation, marked as such, and ship only when the model "
+            "review of the final package read them and did not call them irrelevant. "
+            "On a Short, a phrase YouTube was asked about and has no close suggestion for is left out unless fewer "
+            "than three subject tags would remain; at most two tags share one head phrase, and a tag that only adds "
+            "a filler word to another is dropped. Multi-word result evidence requires strict phrase-term coverage "
+            "and is never represented as search volume. Weak generic, visual-only, title-copy, quote-copy, "
+            "malformed, duplicate, competitor-derived, and unsupported candidates are excluded; visual context is "
+            "capped at one tag. The whole field stays under YouTube's 500-character limit, counted YouTube's way. "
+            "Every Short ends with the owner's fixed tags yt and shorts: they are not search evidence and are "
+            "never scored, looked up or dropped."
+        ),
     }
     return tags, evidence
 
@@ -514,16 +751,81 @@ def synchronize_tag_evidence(evidence: dict[str, Any], tags: Iterable[str]) -> d
         for item in [*(result.get("selected_keywords") or []), *(result.get("candidates") or [])]
         if isinstance(item, dict) and _normalize(item.get("keyword"))
     }
+    # What an earlier step already learned about a tag stays with it: a
+    # candidate row replacing the selected one would otherwise forget that
+    # YouTube was asked about the phrase.
+    learned = {
+        _normalize(item.get("keyword")): item for item in result.get("selected_keywords") or []
+        if isinstance(item, dict) and item.get("demand_state")
+    }
+    demand_index = _demand_index(result.get("search_demand"))
+    answered = _answered_queries(result.get("search_demand"))
+    # A tag on probation stays marked whichever row describes it from here on.
+    on_probation = {
+        _normalize(item.get("keyword")): item for item in result.get("selected_keywords") or []
+        if isinstance(item, dict) and item.get("probation") is True
+        and _normalize(item.get("keyword")) not in _PREFERRED_SHORT_TAGS
+    }
     selected: list[dict[str, Any]] = []
     for tag in final_tags:
         row = indexed.get(tag)
-        if row is None and tag in _PREFERRED_SHORT_TAGS:
+        if tag in _PREFERRED_SHORT_TAGS and (row is None or row.get("classification") != "platform_format"):
             row = _platform_tag_entry(tag)
-        if row is not None:
-            selected.append(row)
+        if row is None:
+            continue
+        if tag in on_probation:
+            row["probation"] = True
+            row["probation_reason"] = on_probation[tag].get("probation_reason") or PROBATION_REASON
+        elif "probation" in row:
+            row.pop("probation", None)
+            row.pop("probation_reason", None)
+        if row.get("classification") != "platform_format":
+            prior = learned.get(tag)
+            state, match = _remembered_demand_state(tag, demand_index, answered, prior)
+            _stamp_demand_state(row, state, match, evidence_present=bool(demand_index or answered))
+            if prior and prior.get("demand_state") == state:
+                # The final check validated the selected row; the candidate row
+                # that replaces it here never saw that lookup.
+                if state == DEMAND_SEARCHED and prior.get("demand_validated") and not row.get("demand_validated"):
+                    row["demand_validated"], row["demand_rank"] = True, prior.get("demand_rank")
+                    row["search_demand"] = prior.get("search_demand") or "youtube_search_suggestion"
+                if state == DEMAND_NOT_FOUND and prior.get("kept_without_search_evidence"):
+                    row["kept_without_search_evidence"] = True
+        selected.append(row)
+    check = result.get("tag_demand_check")
+    if isinstance(check, dict):
+        # The final check's own lists name tags that were on the list it
+        # checked. A tag a later step dropped (the gate, the model review) is
+        # no longer "kept": left there, the page would list a tag that did
+        # not ship. What was asked and what was dropped stay: both happened.
+        shipped = set(final_tags)
+        result["tag_demand_check"] = {
+            **check,
+            **{name: [tag for tag in check[name] if isinstance(tag, str) and _normalize(tag) in shipped]
+               for name in ("kept_without_suggestion", "without_research_row") if isinstance(check.get(name), list)},
+        }
+    fixed_tags = [tag for tag in _PREFERRED_SHORT_TAGS if tag in final_tags]
+    if fixed_tags and result.get("rejected_candidates"):
+        # A final list that carries the owner's fixed tags never lists them as rejected.
+        result["rejected_candidates"] = [
+            item for item in result["rejected_candidates"]
+            if not (isinstance(item, dict) and _normalize(item.get("keyword")) in fixed_tags)
+        ]
+    # A probation tag a later step took off the list is a rejected candidate again, and said.
+    left_out = [key for key in on_probation if key not in final_tags]
+    if left_out:
+        listed_rejections = [item for item in result.get("rejected_candidates") or []] \
+            if isinstance(result.get("rejected_candidates"), list) else []
+        known = {_normalize(item.get("keyword")) for item in listed_rejections if isinstance(item, dict)}
+        result["rejected_candidates"] = [
+            *listed_rejections,
+            *({"keyword": key, "reason": "probation_not_kept", "source": on_probation[key].get("source")}
+              for key in left_out if key not in known),
+        ]
     subject = [item for item in selected if item.get("classification") != "platform_format"]
     contribution = [item for item in subject if item.get("source_classification") in {"combined", "research_discovered"}]
     result.update({
+        "probation_tags": [item["keyword"] for item in selected if item.get("probation") is True],
         "selected_keywords": selected,
         "selected_tags": [item["keyword"] for item in selected],
         "tag_provenance": [{
@@ -535,7 +837,13 @@ def synchronize_tag_evidence(evidence: dict[str, Any], tags: Iterable[str]) -> d
             "matching_result_count": item.get("evidence_count"),
             "query_alignment_score": item.get("query_alignment_score"),
             "score": item.get("keyword_relevance_score"),
+            "demand_state": item.get("demand_state"),
+            **({"probation": True} if item.get("probation") is True else {}),
         } for item in selected],
+        "fixed_tags": fixed_tags,
+        "tag_demand_summary": _demand_summary(selected),
+        "tag_demand_states": {item["keyword"]: item.get("demand_state") for item in selected},
+        "tag_field": tag_field_report(item["keyword"] for item in selected),
         "selected_result_evidence": {
             "tags_with_matching_results": [item["keyword"] for item in subject if int(item.get("evidence_count") or 0) > 0],
             "tags_without_matching_results": [item["keyword"] for item in subject if int(item.get("evidence_count") or 0) == 0],
@@ -552,6 +860,339 @@ def synchronize_tag_evidence(evidence: dict[str, Any], tags: Iterable[str]) -> d
     })
     result["research_contribution"] = previous
     return result
+
+
+# Extra search-suggestion lookups one package may spend on its final tags.
+FINAL_TAG_LOOKUP_LIMIT = 8
+# More tags than this cannot fit YouTube's 500 characters; a longer list is cut before any work.
+_MAX_FINAL_TAGS = 170
+
+
+def confirm_final_tag_demand(
+    tags: Iterable[Any], keyword_research: dict[str, Any] | None, *, language: str, region: str,
+    short_form: bool, suggest: Any = None, max_lookups: int = FINAL_TAG_LOOKUP_LIMIT,
+) -> tuple[list[str], dict[str, Any]]:
+    """Check the final tags against YouTube's search suggestions and say honestly what was found.
+
+    Call it after the last change to the tag list. It returns the list to
+    ship (tags in this module's normal form, as select_final_tags returns
+    them) and the evidence that explains it. Each final subject tag gets one
+    ``demand_state`` on its selected row:
+
+    * ``"searched"``: the tag is a suggestion, or, for a tag of two or more
+      words, a suggestion is the tag with one word added before or after it.
+      A one-word tag needs the exact suggestion: "subway surfers" says
+      nothing about "subway" (search_suggest.suggestion_match holds the rule).
+    * ``"not_found"``: YouTube was asked about the tag and returned nothing close.
+    * ``"not_asked"``: no lookup could be made: suggestions are turned off,
+      the request failed, or the lookup limit was spent.
+
+    A tag nobody asked about yet is looked up now: at most ``max_lookups``
+    requests (never more than FINAL_TAG_LOOKUP_LIMIT) for one package across
+    every call (the count travels in the evidence), through the same cache,
+    timeout and on/off settings research uses. ``suggest`` replaces the
+    configured client: an object with ``fetch(queries, language=...,
+    region=...)`` or a callable of that shape.
+
+    On a Short a ``"not_found"`` tag is dropped, unless fewer than three
+    subject tags would remain: then the best by source support stay, still
+    marked ``"not_found"``. ``"not_asked"`` tags stay. A Short also keeps at
+    most two tags built on one phrase (the same two opening words, or one
+    tag inside the other), at most three that open with the same word, and
+    never a tag that only adds a filler word to another. Long-form tags are kept and labelled. In every format a repeated
+    tag, a tag outside YouTube's 2-100 characters and whatever would push
+    the field past the character budget is left out.
+
+    A Short's list always ends with the owner's fixed tags ``yt`` and
+    ``shorts``. They are never looked up, never dropped and never counted.
+
+    The evidence gains ``tag_demand_summary`` ({"searched", "not_found",
+    "not_asked"} over the final subject tags), ``tag_demand_states`` (every
+    final tag's state), ``tag_demand_check`` (what was asked, dropped and
+    kept), ``fixed_tags`` and ``tag_field``; lookups are merged into
+    ``search_demand``. Calling it again with its own result returns the same
+    list and asks nothing. The evidence passed in is not changed. It never
+    raises: on any failure the list comes back unchanged apart from the
+    fixed tags.
+    """
+
+    listed = _listed_tags(tags)
+    try:
+        short_form = bool(short_form)
+    except Exception:
+        short_form = False
+    try:
+        return _confirm_final_tag_demand(
+            listed, keyword_research if isinstance(keyword_research, dict) else {},
+            language=str(language or "english"), region=str(region or "global"),
+            short_form=short_form, suggest=suggest, max_lookups=max_lookups,
+        )
+    except Exception as exc:  # a tag check must never cost the package
+        logger.warning("Final tag check against search suggestions failed: %s", type(exc).__name__)
+        evidence = dict(keyword_research) if isinstance(keyword_research, dict) else {}
+        # The failure may have come after the lookups were made: the limit
+        # counts as spent, so a check that keeps failing cannot keep asking.
+        check = evidence.get("tag_demand_check")
+        evidence["tag_demand_check"] = {
+            **(check if isinstance(check, dict) else {}),
+            "status": "check_failed", "lookups_used": FINAL_TAG_LOOKUP_LIMIT,
+        }
+        try:
+            kept = _clean_final_tags(listed, short_form)[0]
+        except Exception:
+            kept = []
+        final = [*kept, *(_PREFERRED_SHORT_TAGS if short_form else ())]
+        try:
+            return final, synchronize_tag_evidence(evidence, final)
+        except Exception:
+            return final, evidence
+
+
+def _listed_tags(tags: Any) -> list[str]:
+    """The tags as a list of text, read once: a generator is not read twice, and what is not text is not a tag."""
+
+    if isinstance(tags, str):
+        return [tags]
+    if tags is None or isinstance(tags, (bytes, dict)):
+        return []
+    listed: list[str] = []
+    try:
+        for tag in tags:
+            if isinstance(tag, str):
+                listed.append(tag)
+            if len(listed) >= 4 * _MAX_FINAL_TAGS:
+                break
+    except Exception:  # not iterable, or a generator that fails midway: what was read is kept
+        pass
+    return listed
+
+
+def _format_filler(key: str) -> bool:
+    """A tag made only of format words ("yt shorts", "youtube shorts", "viral video"): it names no subject."""
+
+    words = key.replace("-", " ").split()
+    return bool(words) and all(word in _FORMAT_GENERIC for word in words)
+
+
+def _clean_final_tags(tags: list[str], short_form: bool) -> tuple[list[str], list[dict[str, str]]]:
+    """The subject tags, once each, in this module's normal form and inside YouTube's per-tag limits.
+
+    A Short's fixed tags are set aside (they are re-added last), and a tag
+    that only repeats format words beside them is not a subject tag.
+    """
+
+    kept: list[str] = []
+    dropped: list[dict[str, str]] = []
+    seen: set[str] = set()
+    for raw in tags:
+        key = _normalize(raw)
+        if not key or (short_form and key in _PREFERRED_SHORT_TAGS) or key in seen:
+            continue  # YouTube drops a repeated tag
+        seen.add(key)
+        if not YOUTUBE_TAG_MIN_CHARS <= len(key) <= YOUTUBE_TAG_MAX_CHARS:
+            dropped.append({"keyword": key, "reason": "outside_youtube_tag_length"})
+        elif short_form and _format_filler(key):
+            dropped.append({"keyword": key, "reason": "format_filler"})
+        elif len(kept) < _MAX_FINAL_TAGS:
+            kept.append(key)
+    return kept, dropped
+
+
+def _ask_suggestions(suggest: Any, queries: list[str], *, language: str, region: str, limit: int) -> dict[str, Any]:
+    """One bounded, fail-soft lookup. ``suggest`` None means the app's configured client."""
+
+    try:
+        client = suggest
+        if client is None:
+            from win_engine.ingestion.search_suggest import configured_client
+
+            client = configured_client(max_queries=limit)
+        fetch = getattr(client, "fetch", None) or client
+        result = fetch(queries[:limit], language=language, region=region)
+    except Exception as exc:
+        logger.warning("Search suggestions for the final tags are unavailable: %s", type(exc).__name__)
+        return {"status": "unavailable", "suggestions": {}, "failed_queries": list(queries[:limit])}
+    return result if isinstance(result, dict) else {"status": "unavailable", "suggestions": {}}
+
+
+def _confirm_final_tag_demand(
+    tags: list[str], keyword_research: dict[str, Any], *, language: str, region: str,
+    short_form: bool, suggest: Any, max_lookups: Any,
+) -> tuple[list[str], dict[str, Any]]:
+    evidence = dict(keyword_research or {})
+    had_demand = isinstance(evidence.get("search_demand"), dict) and bool(evidence["search_demand"])
+    demand = dict(evidence["search_demand"]) if had_demand else {}
+    suggestions = _suggestion_lists(demand)
+    check = dict(evidence["tag_demand_check"]) if isinstance(evidence.get("tag_demand_check"), dict) else {}
+    earlier_drops = [item for item in check.get("dropped") or [] if isinstance(item, dict)] \
+        if isinstance(check.get("dropped"), list) else []
+    earlier_drop_keys = {(str(item.get("keyword")), str(item.get("reason"))) for item in earlier_drops}
+    subject, dropped = _clean_final_tags(tags, short_form)
+
+    def row_list(name: str) -> list[dict[str, Any]]:
+        value = evidence.get(name)
+        return [item for item in value if isinstance(item, dict)] if isinstance(value, list) else []
+
+    rows = {_normalize(item.get("keyword")): item for item in [*row_list("candidates"), *row_list("selected_keywords")]
+            if _normalize(item.get("keyword"))}
+    # What an earlier check learned stays known when another step replaced the suggestions on record.
+    learned = {_normalize(item.get("keyword")): item for item in row_list("selected_keywords")
+               if item.get("demand_state") in {DEMAND_SEARCHED, DEMAND_NOT_FOUND}}
+
+    def read_states() -> dict[str, tuple[str, dict[str, Any] | None]]:
+        index = suggestion_index({"suggestions": suggestions})
+        answered = _answered_queries({"suggestions": suggestions})
+        return {tag: _remembered_demand_state(tag, index, answered, learned.get(tag)) for tag in subject}
+
+    # 1. Ask about the tags nobody asked about yet, inside what is left of the limit.
+    states = read_states()
+    pending = [tag for tag in subject if states[tag][0] == DEMAND_NOT_ASKED and tag not in _PREFERRED_SHORT_TAGS]
+    limit = min(FINAL_TAG_LOOKUP_LIMIT, max(0, _as_int(max_lookups, FINAL_TAG_LOOKUP_LIMIT)))
+    used = max(0, _as_int(check.get("lookups_used"), 0))
+    allowance = max(0, limit - used)
+    asked_now: list[str] = []
+    failed_now: list[str] = []
+    status = "not_needed"
+    if pending and allowance <= 0:
+        status = "lookup_limit_spent"
+    elif pending:
+        queries = list(dict.fromkeys(normalize_phrase(tag) for tag in pending))[:allowance]
+        result = _ask_suggestions(suggest, queries, language=language, region=region, limit=allowance)
+        status = str(result.get("status") or "unavailable")
+        returned = _suggestion_lists(result)
+        answered_now = {match_words(query): rows_ for query, rows_ in returned.items()}
+        failed = result.get("failed_queries")
+        failed_words = {match_words(query) for query in failed if isinstance(query, str)} \
+            if isinstance(failed, (list, tuple, set)) else set()
+        for query in queries:
+            words = match_words(query)
+            if words in answered_now:
+                suggestions[query] = [text for text in map(normalize_phrase, answered_now[words]) if text][:10]
+                asked_now.append(query)
+            elif words in failed_words:
+                failed_now.append(query)
+        used += len(asked_now) + len(failed_now)
+        states = read_states()
+
+    def number(tag: str, field: str) -> int:
+        return _as_int(rows.get(tag, {}).get(field), 0)
+
+    # 2. A Short keeps few tags: no near-duplicates, and nothing YouTube was asked about and has nothing for.
+    kept = list(subject)
+    if short_form:
+        survivors, reasons = _without_near_duplicates([
+            {**rows.get(tag, {}), "keyword": tag, "demand_state": states[tag][0],
+             "demand_match": (states[tag][1] or {}).get("match")}
+            for tag in kept
+        ])
+        surviving = {item["keyword"] for item in survivors}
+        dropped.extend({"keyword": tag, "reason": reasons.get(tag, "near_duplicate_tag")}
+                       for tag in kept if tag not in surviving)
+        kept = [tag for tag in kept if tag in surviving]
+        position = {tag: place for place, tag in enumerate(kept)}
+        found = [tag for tag in kept if states[tag][0] != DEMAND_NOT_FOUND]
+        missing = [tag for tag in kept if states[tag][0] == DEMAND_NOT_FOUND]
+        spare = max(0, _SHORT_SPARSE_TAG_COUNT - len(found))
+        best = set(sorted(missing, key=lambda tag: (
+            -number(tag, "source_support_score"), -number(tag, "keyword_relevance_score"), position[tag],
+        ))[:spare])
+        dropped.extend({"keyword": tag, "reason": "no_youtube_search_suggestion"} for tag in missing if tag not in best)
+        kept = [tag for tag in kept if states[tag][0] != DEMAND_NOT_FOUND or tag in best]
+
+    # 3. YouTube's limit for the whole field, counted its way, fixed tags included.
+    fixed = list(_PREFERRED_SHORT_TAGS) if short_form else []
+    if youtube_tag_length([*kept, *fixed]) > _TAG_CHARACTER_BUDGET:
+        # The least supported goes first: nothing found, then never asked, then the last one listed.
+        order = {DEMAND_NOT_FOUND: 0, DEMAND_NOT_ASKED: 1, DEMAND_SEARCHED: 2}
+        place = {tag: index for index, tag in enumerate(kept)}
+        length = youtube_tag_length([*kept, *fixed])
+        removed: set[str] = set()
+        for tag in sorted(kept, key=lambda tag: (order[states[tag][0]], -place[tag])):
+            if length <= _TAG_CHARACTER_BUDGET:
+                break
+            length -= youtube_tag_length([tag]) + 1
+            removed.add(tag)
+            dropped.append({"keyword": tag, "reason": "over_youtube_tag_field_budget"})
+        kept = [tag for tag in kept if tag not in removed]
+
+    final = [*kept, *fixed]
+
+    # 4. The evidence: lookups merged, one state on every selected row, an honest summary.
+    if had_demand or asked_now:
+        demand["suggestions"] = suggestions
+        queries_before = demand.get("queries") if isinstance(demand.get("queries"), list) else []
+        demand["queries"] = list(dict.fromkeys([*(query for query in queries_before if isinstance(query, str)), *asked_now]))
+        demand.setdefault("scope", "youtube_search_suggestions_not_volume")
+        if asked_now and str(demand.get("status") or "not_checked") in {
+            "not_checked", "disabled", "unavailable", "no_seed_queries",
+        }:
+            # Research found no suggestions (or never looked); this check did.
+            demand["status"] = "ok" if not failed_now else "partial"
+        evidence["search_demand"] = demand
+        evidence["search_demand_available"] = bool(suggestions)
+    result = synchronize_tag_evidence(evidence, final)
+    index = suggestion_index({"suggestions": suggestions})
+    subject_terms = result.get("subject_terms")
+    subjects = {term for term in subject_terms if isinstance(term, str)} if isinstance(subject_terms, list) else set()
+    selected_rows = {_normalize(item.get("keyword")): item for item in result.get("selected_keywords") or []}
+    for tag in kept:
+        row = selected_rows.get(tag)
+        if row is None or row.get("classification") == "platform_format":
+            continue
+        state, match = states[tag]
+        _stamp_demand_state(row, state, match, evidence_present=bool(suggestions))
+        if state == DEMAND_SEARCHED and not row.get("demand_validated"):
+            # The same test every other step applies before calling a phrase validated.
+            rank = _validated_demand_rank(tag, index, subjects)
+            if rank is not None:
+                row["demand_validated"], row["demand_rank"] = True, rank
+                row["search_demand"] = "youtube_search_suggestion"
+    # On long-form "yt" or "shorts" may arrive as ordinary tags: never asked about, never counted.
+    counted = [tag for tag in kept if tag not in _PREFERRED_SHORT_TAGS]
+    final_states = {tag: (states[tag][0] if tag in counted else DEMAND_FIXED) for tag in kept}
+    final_states.update({tag: DEMAND_FIXED for tag in fixed})
+    summary = {state: sum(1 for tag in counted if states[tag][0] == state)
+               for state in (DEMAND_SEARCHED, DEMAND_NOT_FOUND, DEMAND_NOT_ASKED)}
+    for item in result.get("tag_provenance") or []:
+        if isinstance(item, dict) and item.get("tag") in selected_rows:
+            item["demand_state"] = selected_rows[item["tag"]].get("demand_state")
+    if isinstance(result.get("search_demand"), dict) and result["search_demand"]:
+        validated_before = demand.get("validated_keywords") if isinstance(demand.get("validated_keywords"), list) else []
+        result["search_demand"] = {
+            **result["search_demand"],
+            "validated_keywords": list(dict.fromkeys([
+                *(keyword for keyword in validated_before
+                  if isinstance(keyword, str) and closest_suggestion(keyword, index) is not None),
+                *(row["keyword"] for row in result.get("selected_keywords") or [] if row.get("demand_validated")),
+            ])),
+        }
+    rejected_before = [item for item in result.get("rejected_candidates") or [] if isinstance(item, dict)] \
+        if isinstance(result.get("rejected_candidates"), list) else []
+    already = {(_normalize(item.get("keyword")), str(item.get("reason"))) for item in rejected_before}
+    result["rejected_candidates"] = [
+        *rejected_before,
+        *({**item, "source": "final_tag_check"} for item in dropped if (item["keyword"], item["reason"]) not in already),
+    ]
+    result["tag_demand_summary"] = summary
+    result["tag_demand_states"] = final_states
+    result["fixed_tags"] = fixed
+    result["tag_field"] = tag_field_report(final)
+    asked_before = [query for query in check.get("asked") or [] if isinstance(query, str)] \
+        if isinstance(check.get("asked"), list) else []
+    result["tag_demand_check"] = {
+        "rule": SEARCHED_RULE,
+        "status": status,
+        "lookup_limit": limit,
+        "lookups_used": used,
+        "asked": list(dict.fromkeys([*asked_before, *asked_now])),
+        "failed": list(dict.fromkeys(failed_now)),
+        "dropped": [*earlier_drops, *(item for item in dropped
+                                      if (item["keyword"], item["reason"]) not in earlier_drop_keys)],
+        "kept_without_suggestion": [tag for tag in counted if states[tag][0] == DEMAND_NOT_FOUND],
+        "without_research_row": [tag for tag in counted if tag not in selected_rows],
+        "short_form": short_form,
+    }
+    return final, result
 
 
 def _add(
@@ -661,6 +1302,10 @@ def _score(candidate: dict[str, Any], results: list[dict[str, Any]], queries: li
     query_alignment_score = min(4, query_support * 2)
     intent_score = _intent_score(classification)
     specificity = _specificity_score(text)
+    if "quote_theme" in (candidate.get("sources") or []):
+        # "december quotes" is two typed words; "quotes" only drops out as a
+        # relevance stopword, which scored it as vague as a lone word.
+        specificity = max(specificity, 12)
     focused_evidence_phrase = bool(
         "research_query" in (candidate.get("sources") or [])
         and evidence_count >= 1
@@ -668,7 +1313,8 @@ def _score(candidate: dict[str, Any], results: list[dict[str, Any]], queries: li
     )
     grounded_paraphrase = bool(semantic_evidence and semantic_evidence.get("source_scope") != "visual"
         and 1 < len(_tokens(text)) <= 4 and _normalize(text) not in _normalize(quote))
-    quote_copy_penalty = 18 if _quote_like(text, quote) and not (focused_evidence_phrase or grounded_paraphrase) else 0
+    named_theme = "quote_theme" in (candidate.get("sources") or []) and _normalize(text) not in _normalize(quote)
+    quote_copy_penalty = 18 if _quote_like(text, quote) and not (focused_evidence_phrase or grounded_paraphrase or named_theme) else 0
     total = max(0, min(100, content_relevance + evidence_score + query_alignment_score + intent_score + specificity + source_support_score // 7 - quote_copy_penalty))
     if total < 28:
         return None
@@ -712,17 +1358,24 @@ def _semantic_evidence_map(semantic: dict[str, Any]) -> dict[str, dict[str, str]
     return result
 
 
+_FIXED_TAG_REASON = (
+    "The owner's fixed tag, added to every Short. It is not search evidence: it is never looked up, "
+    "earns no score and is never dropped."
+)
+
+
 def _platform_tag_entry(text: str) -> dict[str, Any]:
     return {
         "keyword": text, "sources": ["creator_strategy"], "source": "creator_strategy",
         "source_classification": "creator_strategy", "classification": "platform_format",
         "content_relevance_score": 0, "visual_relevance_score": 0,
-        "source_support_score": 100, "source_support": "creator-preferred Shorts discovery tag",
+        "source_support_score": 100, "source_support": "the owner's fixed tag on every Short",
         "research_evidence_score": 0, "intent_score": 0, "specificity_score": 0,
         "diversity_score": 100.0, "keyword_relevance_score": 0, "evidence_count": 0,
-        "cluster": "platform", "intent": "format_discovery",
-        "selection_reason": "Explicit creator strategy preference for Shorts uploads.",
-        "reason": "Explicit creator strategy preference for Shorts uploads.",
+        "cluster": "platform", "intent": "owner_fixed_tag",
+        "fixed": True, "demand_state": DEMAND_FIXED,
+        "selection_reason": _FIXED_TAG_REASON,
+        "reason": _FIXED_TAG_REASON,
     }
 
 
@@ -743,6 +1396,8 @@ def _model_entry(
         "intent_score": intent, "specificity_score": specificity, "diversity_score": None,
         "keyword_relevance_score": content + intent + specificity, "evidence_count": 0,
         "cluster": _family(text), "intent": _intent_label(classification),
+        # Who proposed it, in plain words ("source" keeps its older value for existing readers).
+        "origin": "writer",
         "selection_reason": "Model suggestion retained only because it matches the semantic topic; it has no independent YouTube evidence.",
         "reason": "Model suggestion retained only because it matches the semantic topic; it has no independent YouTube evidence.",
     }
@@ -844,7 +1499,11 @@ def _reject_reason(entry: dict[str, Any], title: str, quote: str, content_terms:
     # a stopword for relevance scoring.
     searched_recombination = bool(entry.get("demand_validated")
         and 1 < len(_normalize(text).split()) <= 4 and _normalize(text) not in _normalize(quote))
-    if _quote_like(text, quote) and not (focused_query_phrase or grounded_paraphrase or searched_recombination):
+    # "new year quotes" names the theme of "I'm not scared of the new year";
+    # it shares the quote's words without copying a run of it.
+    named_theme = "quote_theme" in (entry.get("sources") or []) and _normalize(text) not in _normalize(quote)
+    if _quote_like(text, quote) and not (focused_query_phrase or grounded_paraphrase or searched_recombination
+                                         or named_theme):
         return "quote_copy"
     independently_supported = classification in {"core_topic", "secondary_topic", "search_intent", "long_tail"} and int(entry.get("content_relevance_score") or 0) >= 28
     if _title_copy(text, title) and evidence < 12 and not independently_supported:
@@ -869,14 +1528,45 @@ def _diverse(items: list[dict[str, Any]], *, limit: int) -> list[dict[str, Any]]
     return selected
 
 
-# YouTube caps the tag field at 500 characters (multi-word tags count their
-# quotes). Stay safely under it.
+# YouTube's own limits for the tag field (developers.google.com/youtube/v3/docs/videos,
+# snippet.tags[]): 500 characters in all, where each separator between tags
+# counts one and a tag containing a space counts two more (it is stored
+# quoted); a tag of one character, a tag over 100 and a repeated tag are
+# dropped without an error.
+YOUTUBE_TAG_FIELD_LIMIT = 500
+YOUTUBE_TAG_MIN_CHARS = 2
+YOUTUBE_TAG_MAX_CHARS = 100
+# The tool stays this far under the limit: nothing is gained by filling it.
 _TAG_CHARACTER_BUDGET = 450
 
 
+def youtube_tag_length(tags: Iterable[Any]) -> int:
+    """The length of a tag list as YouTube counts it against its 500-character limit.
+
+    Every character of every tag, one for each separator between two tags,
+    and two more for each tag that contains a space. "new york subway, yt,
+    shorts" is 15 + 2 + 1 + 2 + 1 + 6 = 27.
+    """
+
+    if tags is None or isinstance(tags, (str, bytes)):
+        tags = [tags] if isinstance(tags, str) else []
+    # YouTube trims a tag; an empty entry or one that is not text is not a tag.
+    values = [text for text in (normalize_unicode(tag) for tag in tags if isinstance(tag, str)) if text]
+    return sum(len(text) + (2 if " " in text else 0) for text in values) + max(0, len(values) - 1)
+
+
+def tag_field_report(tags: Iterable[Any]) -> dict[str, Any]:
+    """The tag field's length for the gate and the page: YouTube's count, its limit, and the tool's margin."""
+
+    length = youtube_tag_length(tags)
+    return {
+        "youtube_length": length, "youtube_limit": YOUTUBE_TAG_FIELD_LIMIT, "budget": _TAG_CHARACTER_BUDGET,
+        "within_limit": length <= YOUTUBE_TAG_FIELD_LIMIT,
+    }
+
+
 def _tag_field_length(tags: Iterable[str]) -> int:
-    values = list(tags)
-    return sum(len(tag) + (2 if " " in tag else 0) for tag in values) + max(0, len(values) - 1)
+    return youtube_tag_length(tags)
 
 
 def _tag_modifiers(keyword: str, subjects: set[str] | None) -> list[str]:
@@ -896,16 +1586,43 @@ def _tag_modifiers(keyword: str, subjects: set[str] | None) -> list[str]:
     ]
 
 
+# A Short's subject tags, before the creator's yt and shorts tags. Five slots
+# left live quote Shorts with one to five tags ("quiet resilience, yt, shorts")
+# even when more real searches existed; the 450-character budget still
+# applies. Each tag must still pass every check: the slots are never padded.
+SHORT_SUBJECT_TAG_LIMIT = 10
+# An unconfirmed phrase this weak ("understanding stuckness", 58) fills a
+# Short's slot only while it has fewer than three subject tags; the same
+# line refinement drops a weak tag at (quality_refinement._WEAK_TAG_SCORE).
+_SHORT_WEAK_TAG_SCORE = 60
+_SHORT_SPARSE_TAG_COUNT = 3
+# Past five subject tags a Short takes only a phrase viewers are seen typing
+# or a strong one: five strong tags beat the same five padded with "wrong
+# person" (68) and "quiet comfort" (72).
+_SHORT_CORE_TAG_COUNT = 5
+_SHORT_STRONG_TAG_SCORE = 85
+
+
 def _diverse_tag_selection(
     items: list[dict[str, Any]], *, limit: int, subjects: set[str] | None = None,
-    primary_codes: set[str] | None = None, unsearched: set[str] | None = None,
+    primary_codes: set[str] | None = None, unsearched: set[str] | None = None, short: bool = False,
+    reserved: Iterable[str] = (),
 ) -> list[dict[str, Any]]:
     """Select diverse subject tags while allowing at most one visual-context tag.
+
+    ``reserved``: tags added after this selection (a Short's fixed yt and
+    shorts), counted in the character budget so the finished field fits.
 
     Variants of the main keyword that real viewers type ("cold brew coffee",
     "cold brew coffee recipe", "how to make cold brew coffee at home") are
     different searches, not duplicates. Demand-validated variants may share a
     topic family; unvalidated near-duplicates are still pruned.
+
+    ``short``: a Short's tag score is reported, not targeted (see
+    quality_refinement.target_fields), so a grounded tag is not refused for
+    lowering a 90-point average. A weak unconfirmed phrase only fills a
+    sparse list, and past five tags only real searches and strong phrases
+    are added.
     """
 
     selected: list[dict[str, Any]] = []
@@ -922,11 +1639,21 @@ def _diverse_tag_selection(
     demand_rich = validated_available >= 3
     unvalidated_cap = 4 if demand_rich else limit
     unvalidated_count = 0
+    # A Short's weak unconfirmed phrase fills a slot only when the pool has
+    # too few others to fill three; the pool is not in score order here.
+    def short_weak(item: dict[str, Any]) -> bool:
+        # The theme the quote names ("december quotes") is its own words as
+        # viewers search them, never a weak reading.
+        return (not item.get("demand_validated") and "quote_theme" not in (item.get("sources") or [])
+                and int(item.get("keyword_relevance_score") or 0) < _SHORT_WEAK_TAG_SCORE)
+
+    short_sparse = short and sum(1 for item in items if not short_weak(item)) < _SHORT_SPARSE_TAG_COUNT
+    reserved_tags = list(reserved)
     for item in items:
         contextual = item.get("classification") == "contextual"
         if contextual and visual_count >= 1:
             continue
-        if _tag_field_length([*(chosen["keyword"] for chosen in selected), item["keyword"]]) > _TAG_CHARACTER_BUDGET:
+        if youtube_tag_length([*(chosen["keyword"] for chosen in selected), item["keyword"], *reserved_tags]) > _TAG_CHARACTER_BUDGET:
             continue
         # A review that asks "worth upgrading from the S24 Ultra?" once earned
         # four S24 tags; one comparison tag helps, more dilute the S25 targeting.
@@ -945,7 +1672,7 @@ def _diverse_tag_selection(
             if unvalidated_count >= unvalidated_cap:
                 continue
             if _normalize(item["keyword"]) in (unsearched or set()):
-                continue  # YouTube has no searches starting with it
+                continue  # YouTube was asked and has nothing close to it
         if item.get("demand_validated") and not contextual:
             # Five "... price in india" variants crowd a review's tag field
             # with one sub-intent; a non-subject modifier may recur only twice.
@@ -995,11 +1722,20 @@ def _diverse_tag_selection(
         evidence_backed_extension = bool(
             int(item.get("evidence_count") or 0) > 0 and projected_average >= 72
         )
+        if short:
+            unconfirmed = not contextual and not item.get("demand_validated")
+            lowers_average = unconfirmed and (
+                (short_weak(item) and (not short_sparse or len(subject_scores) >= _SHORT_SPARSE_TAG_COUNT))
+                or (item_score < _SHORT_STRONG_TAG_SCORE and len(subject_scores) >= _SHORT_CORE_TAG_COUNT)
+            )
+        else:
+            lowers_average = (len(subject_scores) >= 3 and (sum(subject_scores) / len(subject_scores)) >= 90.0
+                              and projected_average < 90.0)
         if (
             overlap >= 0.67
             or family_count >= 2
             or (family_count == 1 and item_score < 72 and not evidence_backed_extension)
-            or (len(subject_scores) >= 3 and (sum(subject_scores) / len(subject_scores)) >= 90.0 and projected_average < 90.0)
+            or lowers_average
         ):
             continue
         chosen = dict(item)
@@ -1034,6 +1770,13 @@ def _content_terms(semantic: dict[str, Any], script: str, brief: dict[str, Any])
     # video is about budgeting") took the subject's words out of the content.
     supplied_visual = brief.get("visual_requirements") if _brief_field_is_creator_supplied(brief, "visual_requirements") else ""
     visual_context = set(_tokens(supplied_visual or "")) | _VISUAL_TERMS
+    quote = str(brief.get("exact_quote") or brief.get("on_screen_text") or "")
+    if quote and supplied_visual:
+        # A word the quote or its narration says is the subject even when the
+        # visual notes show it too: "December doesn't ask what you achieved"
+        # lost "december" to "a goals list in December" and so had no tag.
+        # The footage the creator described stays out (narration_text).
+        visual_context -= set(_tokens(f"{quote} {narration_text(script, brief)}")) - _VISUAL_TERMS
     # Declared language/format terms are deliberately NOT content terms: they
     # may complete a phrase ("... in tamil") but must never make a tag relevant
     # on their own ("tamil songs" on a biryani video).
@@ -1068,6 +1811,89 @@ def _declared_context_terms(script: str, brief: dict[str, Any]) -> set[str]:
     video_format = str(brief.get("video_format") or "").casefold().strip()
     terms |= _FORMAT_SEARCH_WORDS.get(video_format, set())
     return terms
+
+
+# Said of a writer's tag whose words are the creator's own, from the brief.
+_WRITER_BRIEF_GROUNDED_REASON = (
+    "Proposed by the writer. Every word of it is in your script or in what you told the tool about the video "
+    "(its angle, its promise, who it is for). It has no independent YouTube evidence."
+)
+
+
+def _creator_stated_terms(brief: dict[str, Any]) -> set[str]:
+    """Words of what the creator told the tool the video says: its angle, its quote and its on-screen text.
+
+    Not the audience line or the viewer promise: those are marketing
+    sentences, not what the video is about. "For anyone who wants to cure
+    diabetes naturally" grounded the tag "cure diabetes naturally" on a
+    script about a walk after dinner whose restrictions forbid that claim.
+
+    Only fields the creator filled in themselves; the app's own inferred
+    wording never grounds a tag (see _APP_FILLED_FIELDS).
+    """
+
+    return {
+        token for field in ("unique_angle", "exact_quote", "on_screen_text")
+        if _brief_field_is_creator_supplied(brief, field) for token in _tokens(brief.get(field))
+    }
+
+
+_AUDIENCE_GROUNDED = "creator_audience"
+# A writer tag with words the creator never wrote, or naming what the source negates.
+_PARTLY_GROUNDED = "partly_in_source"
+_NEGATION_RE = re.compile(
+    r"(?:\b(?:not|never|no|without|nobody|nothing)\b|n['’]t\b)((?:\s+[\w'’-]+){1,4})", re.IGNORECASE)
+_NEGATION_FILLER = frozenset({
+    "about", "just", "really", "even", "that", "this", "the", "any", "some", "more", "have", "been", "being",
+    "going", "with", "from", "your", "their", "there", "here", "what", "when", "because", "only", "ever", "them",
+})
+
+
+# "Hackers are a myth", "the ten percent claim is false": the subject is denied without a "not".
+_DENIAL_RE = re.compile(
+    r"((?:[\w'’-]+\s+){1,3})(?:is|are|was|were)\s+(?:(?:a|an|just|only|simply)\s+)*"
+    r"(?:myths?|lies?|hoax|false|fake|untrue|rumou?rs?|nonsense)\b", re.IGNORECASE)
+
+
+def _negated_roots(*sources: Any) -> set[str]:
+    """Words the source says it is NOT about: "terrorism" in "This is not about terrorism", "hackers" in "hackers are a myth"."""
+
+    roots: set[str] = set()
+    for source in sources:
+        text = str(source or "")
+        for match in _NEGATION_RE.finditer(text):
+            for word in _tokens(match.group(1)):
+                if len(word) > 3 and word not in _NEGATION_FILLER:
+                    roots.add(word)
+                    break
+        for match in _DENIAL_RE.finditer(text):
+            named = [word for word in _tokens(match.group(1)) if len(word) > 3 and word not in _NEGATION_FILLER]
+            roots.update(named[-1:])
+    return roots
+
+
+def _names_negated(text: Any, negated: set[str]) -> bool:
+    """Whether a tag names something the source negates ("subway terror attack" for "not about terrorism")."""
+
+    if not negated:
+        return False
+    return any(
+        word == other or _same_long_stem(word, other) or _term_root(word) == _term_root(other)
+        for word in _tokens(text) if len(word) > 3 for other in negated
+    )
+_WRITER_AUDIENCE_GROUNDED_REASON = (
+    "Writer suggestion whose words are the creator's audience line or viewer promise, not the script's; it has no "
+    "independent YouTube evidence and ships only if the model review finds it fits the video."
+)
+
+
+def _creator_audience_terms(brief: dict[str, Any]) -> set[str]:
+    """Words of who the creator says the video is for and what it promises them. They ground no tag by themselves."""
+
+    return {
+        token for field in ("target_audience", "viewer_promise")
+        if _brief_field_is_creator_supplied(brief, field) for token in _tokens(brief.get(field))
+    }
 
 
 def _source_terms(script: str, brief: dict[str, Any]) -> set[str]:
@@ -1180,6 +2006,34 @@ def _footage_text(script: str, brief: dict[str, Any]) -> tuple[list[str], str]:
     return footage, "\n".join(rest)
 
 
+def narration_text(script: str, brief: dict[str, Any] | None) -> str:
+    """The creator's script and content without the footage they described ("the video is of road ...")."""
+
+    return _footage_text(script, brief or {})[1]
+
+
+def hashtag_source_tags(tags: Iterable[Any], evidence: dict[str, Any] | None) -> list[str]:
+    """The tags a hashtag may be built from: every tag except a misspelling kept for search.
+
+    A row with ``spelling_variant_of`` is another spelling viewers type
+    ("subwey"); it belongs in the hidden tag field and never by the title.
+    """
+
+    variants = {
+        _normalize(item.get("keyword"))
+        for item in [*((evidence or {}).get("selected_keywords") or []), *((evidence or {}).get("candidates") or [])]
+        if isinstance(item, dict) and item.get("spelling_variant_of")
+    }
+    return [str(tag) for tag in tags if _normalize(tag) not in variants]
+
+
+def observed_suggestions(evidence: dict[str, Any] | None) -> list[str]:
+    """Every search suggestion research observed, for checking that viewers type a phrase."""
+
+    demand = (evidence or {}).get("search_demand") or {}
+    return [str(phrase) for rows in (demand.get("suggestions") or {}).values() for phrase in rows or []]
+
+
 def _footage_roots(script: str, brief: dict[str, Any]) -> set[str]:
     """Roots of words only a quote Short's footage description uses, never its quote, topic or other lines."""
 
@@ -1206,7 +2060,7 @@ def _creator_visual_concepts(value: Any) -> list[str]:
 
 
 def _source_support(text: str, source_terms: set[str]) -> tuple[int, str]:
-    words = set(_tokens(text))
+    words = set(_grounding_words(text))
     if not words:
         return 0, "no source concept"
     source_roots = {_term_root(word) for word in source_terms}
@@ -1501,6 +2355,10 @@ def _term_root(value: str) -> str:
     word = str(value or "").casefold()
     if word in {"rarity", "rarities"}:
         return "rare"
+    # "lonely quotes" is how viewers search a quote about "loneliness" or "the
+    # loneliest feeling"; no suffix rule joins the three.
+    if word in {"lonely", "lonelier", "loneliest", "loneliness"}:
+        return "lonely"
     if word in {"valued", "values", "valuing"}:
         return "value"
     if word in {"appreciated", "appreciates", "appreciating"}:
@@ -1641,9 +2499,11 @@ def _normalized_text(text: str) -> str:
     else:
         # Emoji variation selectors are dropped with their emoji ("cold brew" after a coffee emoji
         # became a tag with an invisible U+FE0F); a joiner stays only inside a word.
+        # A typographic apostrophe is the same letter: "valentine’s day" was
+        # the tag "valentine s day", a phrase nobody types.
         kept = strip_stray_joiners("".join(
             char if char in "' -" or is_word_character(char) else " "
-            for char in normalize_unicode(text).casefold()
+            for char in normalize_unicode(text).casefold().replace("’", "'")
         ))
     # Quotation marks around a word ("'sad' quotes") are not apostrophes.
     return " ".join(word for word in (part.strip("'") for part in kept.split()) if word).strip(" -")
@@ -1789,6 +2649,70 @@ def quote_themes(*sources: Any) -> list[str]:
     return found
 
 
+# Themes viewers search quote videos by, named by the quote in another form of
+# the word or as a time of year: "heal" is searched as "healing quotes",
+# "loneliest" as "loneliness quotes", "December doesn't ask what you achieved"
+# as "december quotes". Live quote Shorts ended with one or two subject tags
+# because nothing turned these words into a search phrase. Read from the quote
+# alone: the narration's "In January, they couldn't wait to see you" does not
+# make a January quote. "May", "March" and "August" are left out (a verb, an
+# adjective).
+_QUOTE_SEARCH_THEMES = (
+    (r"new\s+years?(?:['’]s)?", "new year"),
+    (r"(?:january|february|april|june|july|september|october|november|december)", None),
+    (r"heal(?:s|ed|ing)?", "healing"),
+    (r"lonel(?:y|ier|iest|iness)", "loneliness"),
+    (r"miss(?:es|ed|ing)?\s+(?:someone|somebody|people)", "missing someone"),
+    (r"miss(?:es|ed|ing)?", "missing you"),
+    (r"good-?byes?", "goodbye"),
+    (r"(?:grow(?:s|ing)?|grew|grown)\s+up", "growing up"),
+    (r"(?:move[sd]?|moving)\s+on", "moving on"),
+    (r"let(?:s|ting)?\s+(?:it\s+|them\s+|you\s+)?go", "letting go"),
+    (r"friend(?:s|ship)?", "friendship"),
+    (r"freedom", "freedom"),
+    (r"forgiv(?:e[ns]?|ing|eness)", "forgiveness"),
+    (r"overthink(?:s|ing)?", "overthinking"),
+    (r"self[\s-]?love", "self love"),
+    (r"self[\s-]?worth", "self worth"),
+    (r"grat(?:eful|itude)", "gratitude"),
+)
+_QUOTE_SEARCH_THEME_RE = [(re.compile(rf"(?<![\w'’]){pattern}(?![\w'’])", re.IGNORECASE), theme)
+                          for pattern, theme in _QUOTE_SEARCH_THEMES]
+
+
+# A feeling the quote denies is not its theme ("I don't miss you anymore",
+# "I'm not lonely"); a topic stays one: "You can't heal in the same place that
+# broke you" is still about healing.
+_DENIABLE_THEMES = {"missing you", "missing someone", "loneliness"}
+
+
+def quote_search_themes(quote: Any) -> list[str]:
+    """Search themes the quote names, in the order it names them; a feeling only when it is not denied."""
+
+    from win_engine.analysis.source_cues import denied_before
+
+    text = normalize_unicode(quote).replace("’", "'")
+    found: list[tuple[int, str]] = []
+    taken: set[int] = set()  # "miss someone" is "missing someone", not also "missing you"
+    for pattern, theme in _QUOTE_SEARCH_THEME_RE:
+        for match in pattern.finditer(text):
+            if match.start() in taken or (theme in _DENIABLE_THEMES and denied_before(text[:match.start()])):
+                continue
+            taken.add(match.start())
+            found.append((match.start(), theme or match.group(0).casefold()))
+            break
+    return list(dict.fromkeys(theme for _, theme in sorted(found)))
+
+
+def _theme_subject_words(themes: Iterable[str]) -> list[str]:
+    """The words of a search theme that name a subject: "year" of "new year", "missing" of "missing you"."""
+
+    return [
+        word for theme in themes for word in _tokens(theme)
+        if word not in _GENERIC_SUBJECT_WORDS and word not in _FUNCTION_WORDS and word not in _SUBJECT_WORDS
+    ]
+
+
 def _mentions_subject(text: str, subjects: set[str]) -> bool:
     if not subjects:
         return True  # no subject evidence available: do not filter
@@ -1878,7 +2802,10 @@ def demand_seed_phrases(
         seeds.append(phrase)
 
     quote = brief.get("exact_quote") or brief.get("on_screen_text")
-    if quote:
+    # Words on screen do not make a long video a quote video. A 4-minute story
+    # film with "WHO TEXTS YOU FIRST?" on screen was searched as "relationship
+    # quotes" and "friends quotes", and six quote tags came back (30 December 2026).
+    if quote and not is_known_long_video(brief):
         # Quote viewers search by theme: "betrayal quotes", "trust quotes".
         themes = quote_themes(quote, brief.get("content"))[:2]
         for theme in themes:
@@ -1887,6 +2814,10 @@ def demand_seed_phrases(
         # actually voices pain earns the "sad" seed.
         if themes and _PAINFUL_QUOTE_RE.search(str(quote)):
             add(f"sad {themes[0]} quotes")
+        # The theme the quote names in another form ("heal", "December"):
+        # checked here, or it could never be confirmed as a real search.
+        for theme in quote_search_themes(quote)[:2]:
+            add(f"{theme} quotes")
     primary = _normalize((semantic or {}).get("primary_topic"))
     if primary:
         # The head without trailing format words ("gta 6 trailer 2 breakdown"
@@ -1911,8 +2842,14 @@ def demand_seed_phrases(
     for candidate in research.get("candidates") or []:
         if len(seeds) >= limit:
             break
-        if isinstance(candidate, dict) and candidate.get("classification") != "contextual":
-            add(candidate.get("keyword"))
+        if not isinstance(candidate, dict) or candidate.get("classification") == "contextual":
+            continue
+        # A quote Short's partial entity run ("hard this year" from a competitor
+        # title) can never be a tag there (select_final_tags); no lookup on it.
+        if (quote and set(candidate.get("sources") or []) == {"entity"}
+                and int(candidate.get("source_support_score") or 0) < 100):
+            continue
+        add(candidate.get("keyword"))
     return seeds[:limit]
 
 
@@ -1947,6 +2884,35 @@ def _repeats_a_word(text: str) -> bool:
     return any(count > 1 for count in counts.values())
 
 
+def _grounding_words(text: Any) -> list[str]:
+    """The words of a phrase that must come from the creator: its tokens and the subjects hidden among stopwords.
+
+    "motivation" is a relevance stopword, so "stop waiting for motivation" read
+    as "stop waiting" and shipped as a fully supported tag on a quote that never
+    mentions motivation.
+    """
+
+    return [*_tokens(text), *(word for word in _words(str(text or "")) if word in _SUBJECT_STOPWORDS)]
+
+
+def _adds_unwritten_subject(text: Any, terms: set[str]) -> bool:
+    """Whether a phrase names a subject among the stopwords that no form of the creator's words gives.
+
+    Writer tags and suggestions arrive by other routes than _suggestion_is_grounded:
+    "stop waiting for motivation" came back as the writer's tag too.
+    """
+
+    def written(word: str) -> bool:
+        root = _term_root(word)
+        return any(
+            term == word or _term_root(term) == root
+            or (len(_term_root(term)) >= 5 and word.startswith(_term_root(term)))
+            for term in terms
+        )
+
+    return any(word in _SUBJECT_STOPWORDS and not written(word) for word in _words(str(text or "")))
+
+
 def _suggestion_is_grounded(phrase: str, source_terms: set[str], content_terms: set[str]) -> bool:
     tokens = _tokens(phrase)
     if not tokens or len(tokens) > _MAX_TAG_WORDS or not _semantic_support(phrase, content_terms):
@@ -1956,7 +2922,7 @@ def _suggestion_is_grounded(phrase: str, source_terms: set[str], content_terms: 
     roots = {_term_root(term) for term in source_terms}
     keys = _cross_script_keys(source_terms)
     ungrounded = [
-        token for token in tokens
+        token for token in _grounding_words(phrase)
         if token not in source_terms and _term_root(token) not in roots and not _sounds_grounded(token, keys)
     ]
     return not ungrounded or (len(ungrounded) == 1 and ungrounded[0] in _NEUTRAL_SEARCH_MODIFIERS)
@@ -1979,6 +2945,14 @@ def _validated_demand_rank(
     return demand_rank(keyword, index)
 
 
+# Words of a search prediction that place a quote in time or greet with it
+# ("hello", "welcome", "1st", "month", "new year"): they qualify a subject, never replace it.
+_OCCASION_WORDS = {
+    "hello", "welcome", "goodbye", "bye", "happy", "first", "last", "month", "week", "day", "days", "year",
+    "years", "new", "end", "start", "beginning", "eve", "morning", "night", "today", "status", "wishes",
+}
+
+
 def _ambiguous_predictions(keyword: str, demand: dict[str, Any], source_terms: set[str]) -> bool:
     """Do not treat predictions dominated by foreign subjects as confirmation.
 
@@ -1996,8 +2970,16 @@ def _ambiguous_predictions(keyword: str, demand: dict[str, Any], source_terms: s
     expansions = [str(p) for p in predictions if _normalize(p) != _normalize(keyword)]
     if len(expansions) < 2:
         return False
-    supported = {_term_root(w) for w in source_terms | base | neutral}
-    foreign = sum(bool({_term_root(w) for w in unicode_words(p)} - supported) for p in expansions)
+    supported = {_term_root(w) for w in source_terms | base | neutral | _OCCASION_WORDS}
+    # A date or a greeting says when a quote is shared, not what it means:
+    # "december 2026 quotes", "hello december quotes" and "december month
+    # quotes" are all December. Read as foreign, they made a live December
+    # quote's confirmed "december quotes" ambiguous, so it was never a tag.
+    # "scar quotes lion king" and "scarface quotes" still name another Scar.
+    foreign = sum(
+        bool({_term_root(w) for w in unicode_words(p) if not any(char.isdigit() for char in w)} - supported)
+        for p in expansions
+    )
     return foreign / len(expansions) > 0.5
 
 
@@ -2027,7 +3009,13 @@ def _annotate_demand(
     entry["demand_rank"] = rank
     entry["search_demand"] = "youtube_search_suggestion"
     entry["keyword_relevance_score"] = min(100, int(entry.get("keyword_relevance_score") or 0) + boost)
-    note = f"; observed YouTube search prediction (position {rank + 1}; not measured volume)"
+    seen = closest_suggestion(entry.get("keyword"), index) or {}
+    if seen.get("match") == MATCH_EXACT:
+        note = f"; observed YouTube search prediction (position {rank + 1}; not measured volume)"
+    else:
+        # The phrase itself is not in the list: say which prediction was seen.
+        note = (f'; a YouTube search prediction is this phrase plus one word ("{seen.get("suggestion")}", '
+                f"position {int(seen.get('rank') or 0) + 1}; not measured volume)")
     entry["reason"] = f"{entry.get('reason') or ''}{note}".lstrip("; ")
     entry["selection_reason"] = entry["reason"]
 
@@ -2042,3 +3030,576 @@ def _evidence_tokens(value: Any) -> list[str]:
     """Keep topic and search-intent words while removing only grammar words."""
 
     return [word for word in _words(str(value or "")) if word not in _EVIDENCE_STOP]
+
+
+# ---------------------------------------------------------------------------
+# What YouTube's search suggestions say about a tag, and near-duplicate tags.
+# ---------------------------------------------------------------------------
+
+
+def _as_int(value: Any, default: int = 0) -> int:
+    """A number from evidence that may be saved, foreign or hand-written; anything else is ``default``."""
+
+    try:
+        return int(value)
+    except (TypeError, ValueError, OverflowError):
+        return default
+
+
+def _suggestion_lists(demand: Any) -> dict[str, list[str]]:
+    """The answered queries of a demand record, each with its list of phrases; malformed entries are left out."""
+
+    lists = demand.get("suggestions") if isinstance(demand, dict) else None
+    if not isinstance(lists, dict):
+        return {}
+    return {
+        str(query): [row for row in rows if isinstance(row, str)]
+        for query, rows in lists.items() if isinstance(query, str) and isinstance(rows, (list, tuple))
+    }
+
+
+def _demand_index(demand: Any) -> dict[str, dict[str, Any]]:
+    """suggestion_index for evidence that may be malformed: it never raises."""
+
+    return suggestion_index({"suggestions": _suggestion_lists(demand)})
+
+
+def _answered_queries(demand: Any) -> set[tuple[str, ...]]:
+    """The phrases YouTube was asked about and answered, even with an empty list. A failed request is not here."""
+
+    return {match_words(query) for query in _suggestion_lists(demand)}
+
+
+def _known_demand_state(
+    keyword: Any, index: dict[str, dict[str, Any]], answered: set[tuple[str, ...]],
+) -> tuple[str, dict[str, Any] | None]:
+    """A tag's state from the lookups on record, with the suggestion that supports it. No request is made."""
+
+    match = closest_suggestion(keyword, index)
+    if match is not None:
+        return DEMAND_SEARCHED, match
+    return (DEMAND_NOT_FOUND if match_words(keyword) in answered else DEMAND_NOT_ASKED), None
+
+
+def _remembered_demand_state(
+    keyword: Any, index: dict[str, dict[str, Any]], answered: set[tuple[str, ...]], prior: dict[str, Any] | None,
+) -> tuple[str, dict[str, Any] | None]:
+    """The state on record, or the one an earlier check wrote on the tag's row.
+
+    Another step may replace the suggestions on record (the AI Shorts tag
+    step keeps only its own). A tag already answered is then still known as
+    searched or not found, and is not asked about a second time.
+    """
+
+    state, match = _known_demand_state(keyword, index, answered)
+    if state == DEMAND_NOT_ASKED and prior and prior.get("demand_state") in {DEMAND_SEARCHED, DEMAND_NOT_FOUND}:
+        state = prior["demand_state"]
+        match = ({"suggestion": prior.get("matched_suggestion"), "match": prior.get("demand_match")}
+                 if state == DEMAND_SEARCHED else None)
+    return state, match
+
+
+def _stamp_demand_state(
+    row: dict[str, Any], state: str, match: dict[str, Any] | None = None, *, evidence_present: bool = True,
+) -> None:
+    """Write the state on a tag row and keep ``demand_validated`` true only for a searched tag.
+
+    A row "validated" under the old prefix rule ("new york" by "new york
+    subway flooding") loses the mark once the suggestions on record do not
+    support it. Without any answer from YouTube on record there is nothing
+    to contradict the row, so it is left as it came.
+    """
+
+    row["demand_state"] = state
+    if state == DEMAND_SEARCHED and match and match.get("suggestion"):
+        row["matched_suggestion"] = match.get("suggestion")
+        row["demand_match"] = match.get("match")
+    else:
+        row.pop("matched_suggestion", None)
+        row.pop("demand_match", None)
+    if row.get("demand_validated") and (state == DEMAND_NOT_FOUND or (state == DEMAND_NOT_ASKED and evidence_present)):
+        row["demand_validated"] = False
+        row["demand_rank"] = None
+        row.pop("search_demand", None)
+
+
+def _demand_summary(rows: Iterable[dict[str, Any]]) -> dict[str, int]:
+    """How many final subject tags are searched, not found and not asked. The fixed tags are not counted."""
+
+    states = [str(item.get("demand_state") or DEMAND_NOT_ASKED) for item in rows
+              if isinstance(item, dict) and item.get("classification") != "platform_format"]
+    return {state: states.count(state) for state in (DEMAND_SEARCHED, DEMAND_NOT_FOUND, DEMAND_NOT_ASKED)}
+
+
+# Words that turn one tag into a near-copy of another without naming anything
+# new. Grammar and the words of a quote search are always filler. A format
+# or intent word ("recipe", "review", "today", "video") is filler only beside
+# two or more words that name something: "chicken biryani recipe" is "chicken
+# biryani" again, but "full moon", "short film", "video game" and "visa
+# status" are not "moon", "film", "game" and "visa". An adjective can be half
+# a name ("top gun", "deep sea", "new york") and a year can be the whole
+# difference ("world cup 2022", "world cup 2026"), so neither is filler.
+_ALWAYS_FILLER_WORDS = _TYPED_FILLER | {
+    "how", "at", "is", "are", "about", "from", "by", "quote", "quotes", "sayings", "sad", "emotional",
+}
+_MODIFIER_FILLER_WORDS = {
+    "make", "making", "video", "videos", "short", "shorts", "yt", "youtube", "status", "tutorial", "review",
+    "explained", "guide", "tips", "tip", "recipe", "recipes", "full", "complete", "official", "today", "now", "latest",
+}
+# A Short carries at most two tags built on the same phrase: two that open
+# with the same two words ("new york city", "new york subway flooding"), or
+# two where one contains the other ("betrayal quotes", "best betrayal
+# quotes", then no "deep betrayal quotes"). And at most three that open with
+# the same word ("subway flooding", "subway pumps", "subway tunnels").
+_SHORT_FAMILY_LIMIT = 2
+_SHORT_LEAD_WORD_LIMIT = 3
+# Words that end in "s" without being a plural, and plurals no rule below reads.
+_NOT_PLURALS = {"news", "lens", "series", "species", "christmas", "physics", "maths", "mathematics", "politics",
+                "economics", "always", "perhaps"}
+_IRREGULAR_PLURALS = {"buses": "bus", "gases": "gas", "lenses": "lens", "quizzes": "quiz"}
+
+
+def _variant_form(word: str) -> str:
+    """One form for a word, its plural and its possessive, accents folded.
+
+    "stories"/"story", "heroes"/"hero", "exercises"/"exercise", "valentine's"/
+    "valentines", "pokémon"/"pokemon". Only that: "staring" is not "star" and
+    "caring" is not "car", which the wider _term_root would join; "news" is
+    not "new" and "1990s" is not "1990".
+    """
+
+    word = "".join(match_words(word)) or word
+    if word.endswith("'s"):
+        word = word[:-2]
+    if len(word) <= 3 or word in _NOT_PLURALS or any(char.isdigit() for char in word):
+        return word
+    if word in _IRREGULAR_PLURALS:
+        return _IRREGULAR_PLURALS[word]
+    if len(word) > 4 and word.endswith("ies"):
+        return word[:-3] + "y"
+    if len(word) > 4 and word.endswith("ie"):
+        return word[:-2] + "y"  # "movie" beside "movies"
+    if word.endswith(("sses", "shes", "ches", "xes")) or (len(word) > 5 and word.endswith("oes")):
+        return word[:-2]
+    if word.endswith("s") and not word.endswith(("ss", "us", "is")):
+        return word[:-1]
+    return word
+
+
+@lru_cache(maxsize=4096)
+def _variant_forms(keyword: str) -> tuple[str, ...]:
+    words = [word for word in re.split(r"[\s-]+", _normalized_text(keyword)) if word]
+    naming = [word for word in words if word not in _ALWAYS_FILLER_WORDS and word not in _MODIFIER_FILLER_WORDS]
+    if len(naming) < 2:
+        # One naming word or none: a modifier beside it is part of what is searched.
+        naming = [word for word in words if word not in _ALWAYS_FILLER_WORDS] or words
+    return tuple(_variant_form(word) for word in naming)
+
+
+def _variant_words(keyword: Any) -> tuple[str, ...]:
+    """The words of a tag that name something, each in one form, in typed order (all its words when none does)."""
+
+    return _variant_forms(str(keyword or ""))
+
+
+def _head_family(keyword: Any) -> str:
+    """The head phrase a tag opens with: its first two naming words ("new york" of "new york city flooding")."""
+
+    return " ".join(_variant_words(keyword)[:2])
+
+
+def _filler_variant(left: Any, right: Any) -> bool:
+    """Two tags that differ only by filler, plural, word order or spacing.
+
+    "betrayal quotes" / "sad betrayal quotes", "city water pump" / "city water
+    pumps", "physics of santa" / "santa physics", "breakup quotes" / "break up
+    quotes" are each one search written twice.
+    """
+
+    a, b = _variant_words(left), _variant_words(right)
+    return bool(a) and bool(b) and (set(a) == set(b) or "".join(a) == "".join(b))
+
+
+def _near_duplicate_reason(keyword: Any, kept: Iterable[Any]) -> str | None:
+    """Why a Short may not add this tag beside the ones kept, or None when it may."""
+
+    words = _variant_words(keyword)
+    if not words:
+        return None
+    mine = set(words)
+    family, lead = " ".join(words[:2]), words[0]
+    same_family = same_lead = 0
+    kept_sets: list[set[str]] = []
+    for other in kept:
+        theirs = _variant_words(other)
+        if not theirs:
+            continue
+        if set(theirs) == mine or "".join(theirs) == "".join(words):
+            return "near_duplicate_tag"
+        kept_sets.append(set(theirs))
+        same_family += " ".join(theirs[:2]) == family
+        same_lead += theirs[0] == lead
+    if same_family >= _SHORT_FAMILY_LIMIT:
+        return "same_head_phrase_as_two_tags"
+    # The same phrase with a word in front or behind ("best betrayal quotes",
+    # "betrayal quotes in english"): the shortest phrase they share is the
+    # core, and two tags built on one core are enough.
+    cores = [core for core in kept_sets if core < mine]
+    if any(core > mine for core in kept_sets):
+        cores.append(mine)
+    if any(sum(1 for other in kept_sets if other >= core) >= _SHORT_FAMILY_LIMIT for core in cores):
+        return "same_core_phrase_as_two_tags"
+    if same_lead >= _SHORT_LEAD_WORD_LIMIT:
+        return "same_first_word_as_three_tags"
+    return None
+
+
+def _variant_preference(row: dict[str, Any]) -> tuple[int, int, int, int]:
+    """Which of two near-copies stays: the searched one, the exact suggestion, the main topic, the higher score."""
+
+    state = row.get("demand_state")
+    searched = state == DEMAND_SEARCHED or (state is None and bool(row.get("demand_validated")))
+    return (
+        0 if searched else 2 if state == DEMAND_NOT_FOUND else 1,
+        0 if row.get("demand_match") == MATCH_EXACT else 1,
+        _class_rank(str(row.get("classification") or "generic")),
+        -_as_int(row.get("keyword_relevance_score"), 0),
+    )
+
+
+def _without_near_duplicates(rows: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], dict[str, str]]:
+    """A Short's subject tags without near-copies: the rows kept, in their order, and why each other one went.
+
+    Run 98 shipped "new york", "new york city", "new york city flooding" and
+    "new york subway flooding" because each was a "validated variant". At most
+    two tags may open with the same head phrase and three with the same word,
+    validated or not, and a tag that only adds a filler word to another is
+    the same tag. Of two copies the better supported stays, wherever it is listed.
+    """
+
+    ranked = sorted(range(len(rows)), key=lambda position: (_variant_preference(rows[position]), position))
+    kept: list[int] = []
+    kept_keywords: list[str] = []
+    reasons: dict[str, str] = {}
+    for position in ranked:
+        keyword = str(rows[position].get("keyword") or "")
+        reason = _near_duplicate_reason(keyword, kept_keywords)
+        if reason:
+            reasons[keyword] = reason
+            continue
+        kept.append(position)
+        kept_keywords.append(keyword)
+    return [rows[position] for position in sorted(kept)], reasons
+
+
+# A Short left with fewer than three subject tags may carry candidates on
+# probation up to that floor; never more than this many, whatever the floor.
+PROBATION_TAG_LIMIT = 5
+PROBATION_REASON = "kept for the model review: word overlap with the script was low"
+_PROBATION_DEMAND_ORDER = {DEMAND_SEARCHED: 0, DEMAND_NOT_ASKED: 1, DEMAND_NOT_FOUND: 2}
+_QUOTE_SUBJECT_FILLER = {"quote", "quotes", "sayings", "deep", "sad", "emotional", "the", "and", "of", "about"}
+
+
+def _quote_subject(keyword: Any) -> frozenset[str]:
+    return frozenset(_term_root(word) for word in unicode_words(str(keyword or "")) if word not in _QUOTE_SUBJECT_FILLER)
+
+
+def _take_probation_tags(
+    chosen: list[dict[str, Any]], pool: list[dict[str, Any]], demand_index: dict[str, dict[str, Any]],
+    answered: set[tuple[str, ...]], *, reserved: Iterable[str] = (), quote_short: bool = False,
+) -> list[dict[str, Any]]:
+    """The candidates a Short with fewer than three subject tags keeps on probation.
+
+    "childhood friendship", "growing apart quotes" and "lost connections"
+    were all refused for a quote about a childhood friend because they share
+    too few words with the script, and the Short shipped ``yt`` and
+    ``shorts`` alone. Word overlap is the wrong judge of a topic phrase; the
+    model review of the final package reads every subject tag. So the best
+    candidates refused ONLY for low word overlap (``pool``: every other rule
+    passed them) fill the list up to three: phrases viewers are seen typing
+    first, then by relevance score, never a near-copy of a tag already kept,
+    never past the tag field's character budget. Each row is marked
+    ``probation`` and keeps its own provenance and scores; the quality gate
+    ships it only when the review read it and did not call it irrelevant.
+    """
+
+    subject = [item for item in chosen if item.get("classification") != "platform_format"]
+    room = min(_SHORT_SPARSE_TAG_COUNT - len(subject), PROBATION_TAG_LIMIT)
+    if room <= 0 or not pool:
+        return []
+    ranked: list[tuple[tuple[int, int, str], dict[str, Any], str, dict[str, Any] | None]] = []
+    for item in pool:
+        keyword = str(item.get("keyword") or "")
+        if not keyword or _normalize(keyword) in _PREFERRED_SHORT_TAGS:
+            continue
+        state, match = _known_demand_state(keyword, demand_index, answered)
+        ranked.append(((_PROBATION_DEMAND_ORDER.get(state, 1), -_as_int(item.get("keyword_relevance_score"), 0), keyword),
+                       item, state, match))
+    ranked.sort(key=lambda entry: entry[0])
+    kept = [item["keyword"] for item in subject]
+    subjects_seen = {_quote_subject(keyword) for keyword in kept} if quote_short else set()
+    reserved_tags = list(reserved)
+    taken: list[dict[str, Any]] = []
+    for _, item, state, match in ranked:
+        if len(taken) >= room:
+            break
+        keyword = item["keyword"]
+        if keyword in kept or _near_duplicate_reason(keyword, kept):
+            continue
+        if quote_short and _quote_subject(keyword) in subjects_seen:
+            continue
+        if item.get("classification") == "contextual" and any(
+                other.get("classification") == "contextual" for other in [*subject, *taken]):
+            continue
+        if youtube_tag_length([*kept, keyword, *reserved_tags]) > _TAG_CHARACTER_BUDGET:
+            continue
+        overlap = max((_evidence_similarity(keyword, other) for other in kept), default=0.0)
+        row = dict(item)
+        row["diversity_score"] = round(max(0.0, 100.0 - overlap * 100.0), 1)
+        _stamp_demand_state(row, state, match, evidence_present=bool(demand_index or answered))
+        row["probation"] = True
+        row["probation_reason"] = PROBATION_REASON
+        taken.append(row)
+        kept.append(keyword)
+        subjects_seen.add(_quote_subject(keyword))
+    return taken
+
+
+def probation_tags(keyword_research: Any) -> list[str]:
+    """The final tags that are on probation, in list order; never the fixed tags.
+
+    These must be among the tags sent to the model review: the final gate
+    drops every probation tag the review did not read.
+    """
+
+    rows = keyword_research.get("selected_keywords") if isinstance(keyword_research, dict) else None
+    found: list[str] = []
+    for row in rows if isinstance(rows, list) else []:
+        if not isinstance(row, dict) or row.get("probation") is not True:
+            continue
+        key = _normalize(row.get("keyword"))
+        if key and key not in _PREFERRED_SHORT_TAGS and key not in found:
+            found.append(key)
+    return found
+
+
+def _keep_three_subject_tags(
+    chosen: list[dict[str, Any]], eligible: list[dict[str, Any]], unsearched: set[str], *, reserved: Iterable[str] = (),
+) -> list[dict[str, Any]]:
+    """A Short left with fewer than three subject tags takes back its best phrases YouTube had nothing for.
+
+    The best by the creator's own source support, never a near-copy. They
+    keep ``demand_state`` "not_found", so the gate and the page can say that
+    nobody is seen typing them. This is a floor of three, not a count to
+    reach: nothing else is ever added.
+    """
+
+    result = list(chosen)
+    if len(result) >= _SHORT_SPARSE_TAG_COUNT or not unsearched:
+        return result
+    taken = {item["keyword"] for item in result}
+    spare = sorted(
+        (item for item in eligible if item["keyword"] in unsearched and item["keyword"] not in taken),
+        key=lambda item: (-_as_int(item.get("source_support_score"), 0),
+                          -_as_int(item.get("keyword_relevance_score"), 0), item["keyword"]),
+    )
+    reserved_tags = list(reserved)
+    for item in spare:
+        if len(result) >= _SHORT_SPARSE_TAG_COUNT:
+            break
+        keyword = item["keyword"]
+        if _near_duplicate_reason(keyword, [kept["keyword"] for kept in result]):
+            continue
+        if item.get("classification") == "contextual" and any(kept.get("classification") == "contextual" for kept in result):
+            continue
+        if youtube_tag_length([*(kept["keyword"] for kept in result), keyword, *reserved_tags]) > _TAG_CHARACTER_BUDGET:
+            continue
+        overlap = max((_evidence_similarity(keyword, kept["keyword"]) for kept in result), default=0.0)
+        row = dict(item)
+        row["diversity_score"] = round(max(0.0, 100.0 - overlap * 100.0), 1)
+        row["kept_without_search_evidence"] = True
+        result.append(row)
+    return result
+
+
+# Why a tag YouTube had nothing for is on a Short's list at all.
+NOT_FOUND_KEPT_NOTE = (
+    "YouTube was asked about this phrase and suggested nothing close, so nobody is seen typing it; it is kept "
+    "only so the Short has three subject tags"
+)
+
+
+def ai_short_tag_floor(
+    kept: Iterable[Any], asked_and_empty: Iterable[Any], *, floor: int = _SHORT_SPARSE_TAG_COUNT,
+) -> list[str]:
+    """The asked-and-empty phrases a Short takes back so that three subject tags remain.
+
+    The AI Shorts tag step dropped every theme YouTube had no suggestion
+    for before the final check saw the list, so a quote whose themes all came
+    back empty shipped ``yt`` and ``shorts`` alone and the dropped themes were
+    recorded nowhere. The rule everywhere else (confirm_final_tag_demand): a
+    phrase YouTube was asked about and has nothing for is left out, unless
+    fewer than three subject tags would remain.
+
+    ``kept`` is the subject tags already chosen (searched, or never asked).
+    ``asked_and_empty`` is the phrases YouTube was asked about and answered
+    with nothing close, best first: the caller's order is the priority.
+    Returns the phrases to take back, in that order: at most enough to reach
+    ``floor`` (three; never more than three, whatever is passed), never the
+    fixed tags, never a repeat or near-copy of a tag already on the list,
+    never one outside YouTube's 2-100 characters, and never one that would
+    push the tag field past its character budget with ``yt`` and ``shorts``
+    counted. This is a floor, not a count to reach: with too few phrases the
+    list simply stays short, and with ``floor`` tags already kept it is empty.
+
+    It asks nothing and marks nothing. Give each returned phrase's row to
+    ``mark_tag_not_found`` and leave the lookup's empty answer on record in
+    ``search_demand["suggestions"]``: confirm_final_tag_demand then labels
+    the tag ``not_found`` and lists it under ``kept_without_suggestion``.
+    """
+
+    chosen = [key for key in (_normalize(tag) for tag in _listed_tags(kept))
+              if key and key not in _PREFERRED_SHORT_TAGS]
+    limit = min(_SHORT_SPARSE_TAG_COUNT, max(0, _as_int(floor, _SHORT_SPARSE_TAG_COUNT)))
+    taken_back: list[str] = []
+    for key in (_normalize(tag) for tag in _listed_tags(asked_and_empty)):
+        if len(chosen) >= limit:
+            break
+        if not key or key in _PREFERRED_SHORT_TAGS or key in chosen or _format_filler(key):
+            continue
+        if not YOUTUBE_TAG_MIN_CHARS <= len(key) <= YOUTUBE_TAG_MAX_CHARS:
+            continue
+        if _near_duplicate_reason(key, chosen):
+            continue
+        if youtube_tag_length([*chosen, key, *_PREFERRED_SHORT_TAGS]) > _TAG_CHARACTER_BUDGET:
+            continue
+        chosen.append(key)
+        taken_back.append(key)
+    return taken_back
+
+
+def mark_tag_not_found(row: dict[str, Any]) -> dict[str, Any]:
+    """A copy of a tag row saying what the lookup said: YouTube was asked and suggested nothing close.
+
+    For a row built before the answer was read ("not checked against YouTube
+    search suggestions" would be untrue: it was checked, and nothing came
+    back). The row keeps its source support; it is no longer validated.
+    """
+
+    marked = dict(row) if isinstance(row, dict) else {}
+    support = str(marked.get("source_support") or "").strip().rstrip(".;")
+    reason = f"{support}; {NOT_FOUND_KEPT_NOTE}." if support else f"{NOT_FOUND_KEPT_NOTE}."
+    marked.update({
+        "demand_state": DEMAND_NOT_FOUND, "demand_validated": False, "demand_rank": None,
+        "kept_without_search_evidence": True, "reason": reason, "selection_reason": reason,
+    })
+    for field in ("matched_suggestion", "demand_match", "search_demand"):
+        marked.pop(field, None)
+    return marked
+
+
+_SPELLING_VOWELS = set("aeiouy")
+
+
+def _alternative_spelling(own: str, other: str, *, name: bool) -> bool:
+    """Whether ``other`` could be another spelling of the creator's word ``own`` rather than another word.
+
+    One letter more or less, and that letter is a vowel or doubles its
+    neighbour: "biryani"/"biriyani", "chettinad"/"chettinadu", "Claus"/
+    "Clause". The same first letter; never a plural; never a change of
+    consonants ("brooklyn"/"brookline", "messi"/"messiah"). Ordinary words
+    come in such pairs too ("diner"/"dinner", "morning"/"mourning"), so a
+    word needs seven letters, or five when the creator writes it as a name
+    ("rome"/"romeo" and "delhi"/"deli" are too short), and this test alone
+    is never enough: _spelling_variant_entry also requires that YouTube
+    itself answered the creator's spelling with the other one.
+    """
+
+    if not (own.isascii() and other.isascii() and own.isalpha() and other.isalpha()) or own[0] != other[0]:
+        return False
+    shorter, longer = sorted((own, other), key=len)
+    if len(longer) != len(shorter) + 1 or len(shorter) < (5 if name else 7):
+        return False
+    if _variant_form(own) == _variant_form(other) or _term_root(own) == _term_root(other):
+        return False
+    for place, letter in enumerate(longer):
+        if longer[:place] + longer[place + 1:] != shorter:
+            continue
+        doubled = (place > 0 and longer[place - 1] == letter) or (place + 1 < len(longer) and longer[place + 1] == letter)
+        if letter in _SPELLING_VOWELS or doubled:
+            return True
+    return False
+
+
+def _spelling_variant_entry(
+    chosen: list[dict[str, Any]], demand: Any, subjects: set[str], source_terms: set[str],
+    source_text: str, *, short: bool, limit: int, reserved: Iterable[str] = (),
+) -> dict[str, Any] | None:
+    """One tag for a spelling of the topic's name that viewers type and the creator did not write.
+
+    YouTube names one use for tags: a topic that is commonly misspelled. The
+    spelling is never invented here, and a look-alike word is not taken for
+    one. All of this must hold:
+
+    * YouTube was asked about a selected tag in the creator's own spelling
+      and answered with the same phrase, one word spelled another way;
+    * the answer is not simply the tag typed further ("rome" completing to
+      "romeo"): YouTube offered it although the letters differ;
+    * the word names this video's subject, the creator never wrote the other
+      form, and the two pass _alternative_spelling.
+
+    At most one is added, after the creator's own spellings.
+    """
+
+    lists = _suggestion_lists(demand)
+    subject_rows = [item for item in chosen if item.get("classification") not in {"contextual", "platform_format"}]
+    if not lists or not subjects or not subject_rows or len(chosen) >= limit:
+        return None
+    asked = {match_words(query): rows for query, rows in lists.items()}
+    taken = {match_words(item["keyword"]) for item in chosen}
+    source_roots = {_term_root(term) for term in source_terms}
+    best: tuple[int, str, dict[str, Any], str, str] | None = None
+    for item in subject_rows:
+        words = match_words(item["keyword"])
+        for rank, suggestion in enumerate(asked.get(words) or []):
+            typed = match_words(suggestion)
+            if len(typed) != len(words) or typed in taken or _normalize(suggestion) != " ".join(typed):
+                continue
+            changed = [(place, own, other) for place, (own, other) in enumerate(zip(words, typed)) if own != other]
+            if len(changed) != 1:
+                continue
+            place, own, other = changed[0]
+            if place == len(words) - 1 and other.startswith(own):
+                continue  # the tag typed further, not another spelling of it
+            if other in source_terms or _term_root(other) in source_roots or not _mentions_subject(own, subjects):
+                continue
+            if not _alternative_spelling(own, other, name=_written_as_name(own, source_text)):
+                continue
+            if best is None or (rank, suggestion) < (best[0], best[1]):
+                best = (rank, suggestion, item, own, other)
+    if best is None:
+        return None
+    rank, suggestion, original, own, other = best
+    keyword = _normalize(suggestion)
+    if short and (tag_length(keyword) > MAX_SHORT_TAG_CHARS
+                  or _near_duplicate_reason(keyword, [item["keyword"] for item in chosen])):
+        return None
+    if youtube_tag_length([*(item["keyword"] for item in chosen), keyword, *reserved]) > _TAG_CHARACTER_BUDGET:
+        return None
+    reason = (
+        f'Another spelling of "{own}" that viewers type ("{other}", seen in YouTube search suggestions). '
+        "YouTube says tags mainly help when a topic is commonly misspelled; the spelling was observed, not invented, "
+        "and is not search volume."
+    )
+    row = dict(original)
+    row.update({
+        "keyword": keyword, "sources": ["search_demand", "spelling_variant"], "source": "search_demand+spelling_variant",
+        "source_classification": "combined", "classification": "long_tail",
+        "spelling_variant_of": original["keyword"],
+        "source_support": f'alternative spelling of the creator\'s own "{own}", observed in YouTube search suggestions',
+        "demand_validated": len(keyword.split()) >= 2, "demand_rank": rank,
+        "search_demand": "youtube_search_suggestion",
+        "demand_state": DEMAND_SEARCHED, "matched_suggestion": suggestion, "demand_match": MATCH_EXACT,
+        "diversity_score": 50.0, "reason": reason, "selection_reason": reason,
+    })
+    return row
